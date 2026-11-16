@@ -2,12 +2,12 @@ import { Router } from "express";
 import { validarIds } from "../middlewares/validarIds.js";
 import { validateRequest } from "../middlewares/validateRequest.js";
 import { getServices, getServiceById, createService, updateService, deleteService } from "../controllers/services.controller.js";
-import { serviceCreateSchema, serviceUpdateSchema } from "../validators/service.validator.js";
+import { serviceCreateSchema, serviceUpdateSchema, serviceQuerySchema } from "../validators/service.validator.js";
 
 const router = Router();
 
 // GET /api/services -> lista de servicios con filtros y paginación (?category=, ?available=, ?page=, ?limit=, ?sortBy=, ?order=)
-router.get("/", getServices);
+router.get("/", validateRequest(serviceQuerySchema, "query"), getServices);
 
 // POST /api/services -> crear un servicio (validado con Zod)
 router.post("/", validateRequest(serviceCreateSchema), createService);

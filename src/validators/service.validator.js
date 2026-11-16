@@ -65,7 +65,7 @@ export const serviceUpdateSchema = z.object({
 export const validateServiceCreate = (data) => {
   const result = serviceCreateSchema.safeParse(data);
   if (!result.success) {
-    const messages = result.error.errors.map(
+    const messages = result.error.issues.map(
       (e) => `${e.path.join(".")}: ${e.message}`
     );
     throw new Error(`Datos invalidos: ${messages.join(", ")}`);
@@ -79,6 +79,32 @@ export const validateServiceCreate = (data) => {
 export const validateServiceUpdate = (data) => {
   const result = serviceUpdateSchema.safeParse(data);
   if (!result.success) {
+    const messages = result.error.issues.map(
+      (e) => `${e.path.join(".")}: ${e.message}`
+    );
+    throw new Error(`Datos invalidos: ${messages.join(", ")}`);
+  }
+  return result.data;
+};
+
+/**
+ * Schema para consultar servicios (query params).
+ */
+export const serviceQuerySchema = z.object({
+  category: z.string().trim().optional(),
+  available: z.coerce.boolean().optional(),
+  page: z.coerce.number().int().positive("page debe ser mayor a 0").default(1),
+  limit: z.coerce.number().int().positive("limit debe ser mayor a 0").max(100).default(10),
+  sortBy: z.enum(["name", "price", "duration", "category", "createdAt"]).default("createdAt"),
+  order: z.enum(["asc", "desc"]).default("asc"),
+});
+
+/**
+ * Validar datos de consulta de servicios y devolver el objeto limpio o lanzar ValidationError.
+ */
+export const validateServiceQuery = (data) => {
+  const result = serviceQuerySchema.safeParse(data);
+  if (!result.success) {
     const messages = result.error.errors.map(
       (e) => `${e.path.join(".")}: ${e.message}`
     );
@@ -86,3 +112,4 @@ export const validateServiceUpdate = (data) => {
   }
   return result.data;
 };
+
