@@ -9,10 +9,6 @@ export default class ServicesRepository {
     this.dao = dao;
   }
 
-  getAll() {
-    return this.dao.getAll();
-  }
-
   getById(id) {
     return this.dao.getById(id);
   }

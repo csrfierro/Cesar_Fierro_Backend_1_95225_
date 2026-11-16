@@ -22,15 +22,6 @@ export default class BookingsRepository {
     this.dao = dao;
   }
 
-  // Ejemplo de uso: this.dao.getAll()
-  //   this -> este repository
-  //   .dao -> el DAO que guarde en el constructor
-  //   .getAll() -> ejecuta ese metodo del DAO
-  // CAMBIO: acepta un filtro opcional (ej: { status: "pendiente" }) y se lo pasa al DAO
-  getAll(filter) {
-    return this.dao.getAll(filter);
-  }
-
   create(data) {
     return this.dao.create(data);
   }
