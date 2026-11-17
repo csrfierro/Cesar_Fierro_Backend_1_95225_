@@ -109,6 +109,10 @@ export default class BookingsService {
     };
   }
 
+  async getBookingsByClient(clientId) {
+    return this.bookingsRepository.getByClientIdWithServices(clientId);
+  }
+
   async createBooking(bookingData = {}) {
     // Validar datos con Zod (lanza error si algo falla)
     const validatedData = validateBookingCreate(bookingData);

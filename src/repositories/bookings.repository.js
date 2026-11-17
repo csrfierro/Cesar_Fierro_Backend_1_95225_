@@ -62,4 +62,9 @@ export default class BookingsRepository {
   update(id, changes) {
     return this.dao.update(id, changes);
   }
+
+
+   deleteOne(id) {
+     return this.dao.deleteOne(id);
+   }
 }

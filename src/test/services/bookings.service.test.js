@@ -21,6 +21,7 @@ describe("BookingsService", () => {
     mockBookingsRepo = new BookingsRepository();
     mockServicesRepo = new ServicesRepository();
     mockBookingsRepo.deleteOne = jest.fn();
+    mockBookingsRepo.getByClientIdWithServices = jest.fn();
     mockIO = { emit: jest.fn() };
     getIO.mockReturnValue(mockIO);
     bookingsService = new BookingsService(mockBookingsRepo, mockServicesRepo);
@@ -138,16 +139,218 @@ describe("BookingsService", () => {
       const mockDeletedBooking = { _id: "mockId", clientName: "Juan" };
       mockBookingsRepo.getByIdWithServices.mockResolvedValue(mockDeletedBooking);
       mockBookingsRepo.deleteOne.mockResolvedValue(mockDeletedBooking);
-      jest.spyOn(bookingsService, 'emitBookingDeleted').mockResolvedValue();
-      const result = await bookingsService.deleteBooking('mockId');
-      expect(bookingsService.emitBookingDeleted).toHaveBeenCalledWith('mockId', mockDeletedBooking.clientName);
-      expect(mockBookingsRepo.deleteOne).toHaveBeenCalledWith('mockId');
-      expect(result._id).toBe('mockId');
+      const result = await bookingsService.deleteBooking("mockId");
+      expect(mockBookingsRepo.deleteOne).toHaveBeenCalledWith("mockId");
+      expect(result._id).toBe("mockId");
+      expect(mockIO.emit).toHaveBeenCalledWith("booking-deleted", expect.objectContaining({
+        bookingId: "mockId",
+        clientName: "Juan",
+      }));
     });
 
     it("should throw NotFoundError if the booking does not exist", async () => {
       mockBookingsRepo.getByIdWithServices.mockResolvedValue(null);
-      await expect(bookingsService.deleteBooking('invalidId')).rejects.toThrow(NotFoundError);
+      await expect(bookingsService.deleteBooking("invalidId")).rejects.toThrow(NotFoundError);
+    });
+  });
+
+  describe("getBookings", () => {
+    it("should return paginated bookings with metadata", async () => {
+      const mockBookings = [
+        { _id: "1", clientName: "John Doe", status: "pendiente" },
+        { _id: "2", clientName: "Jane Smith", status: "confirmada" },
+      ];
+      mockBookingsRepo.countByFilter.mockResolvedValue(5);
+      mockBookingsRepo.getByFiltersWithPagination.mockResolvedValue(mockBookings);
+
+      const result = await bookingsService.getBookings({});
+
+      expect(result.data).toEqual(mockBookings);
+      expect(result.meta.total).toBe(5);
+      expect(result.meta.page).toBe(1);
+      expect(result.meta.limit).toBe(10);
+      expect(result.meta.totalPages).toBe(1);
+      expect(result.meta.hasPrevPage).toBe(false);
+      expect(result.meta.hasNextPage).toBe(false);
+    });
+
+    it("should filter bookings by status", async () => {
+      const mockBookings = [{ _id: "1", clientName: "John Doe", status: "pendiente" }];
+      mockBookingsRepo.countByFilter.mockResolvedValue(1);
+      mockBookingsRepo.getByFiltersWithPagination.mockResolvedValue(mockBookings);
+
+      await bookingsService.getBookings({ status: "pendiente" });
+
+      expect(mockBookingsRepo.countByFilter).toHaveBeenCalledWith({ status: "pendiente" });
+    });
+
+    it("should apply custom pagination", async () => {
+      const mockBookings = [{ _id: "1", clientName: "John Doe" }];
+      mockBookingsRepo.countByFilter.mockResolvedValue(25);
+      mockBookingsRepo.getByFiltersWithPagination.mockResolvedValue(mockBookings);
+
+      const result = await bookingsService.getBookings({ page: 2, limit: 5 });
+
+      expect(result.meta.page).toBe(2);
+      expect(result.meta.limit).toBe(5);
+      expect(result.meta.totalPages).toBe(5);
+      expect(result.meta.hasPrevPage).toBe(true);
+      expect(result.meta.hasNextPage).toBe(true);
+    });
+
+    it("should apply default sorting by createdAt ascending", async () => {
+      const mockBookings = [{ _id: "1", clientName: "John Doe" }];
+      mockBookingsRepo.countByFilter.mockResolvedValue(1);
+      mockBookingsRepo.getByFiltersWithPagination.mockResolvedValue(mockBookings);
+
+      await bookingsService.getBookings({});
+
+      const callArgs = mockBookingsRepo.getByFiltersWithPagination.mock.calls[0][0];
+      expect(callArgs.sort.createdAt).toBe(1);
+    });
+
+    it("should apply custom sorting by date descending", async () => {
+      const mockBookings = [{ _id: "1", clientName: "John Doe" }];
+      mockBookingsRepo.countByFilter.mockResolvedValue(1);
+      mockBookingsRepo.getByFiltersWithPagination.mockResolvedValue(mockBookings);
+
+      await bookingsService.getBookings({ sortBy: "date", order: "desc" });
+
+      const callArgs = mockBookingsRepo.getByFiltersWithPagination.mock.calls[0][0];
+      expect(callArgs.sort.date).toBe(-1);
+    });
+
+    it("should return empty data when no bookings match", async () => {
+      mockBookingsRepo.countByFilter.mockResolvedValue(0);
+      mockBookingsRepo.getByFiltersWithPagination.mockResolvedValue([]);
+
+      const result = await bookingsService.getBookings({});
+
+      expect(result.data).toEqual([]);
+      expect(result.meta.total).toBe(0);
+      expect(result.meta.totalPages).toBe(0);
+    });
+
+    it("should handle invalid page parameter by defaulting to 1", async () => {
+      const mockBookings = [{ _id: "1", clientName: "John Doe" }];
+      mockBookingsRepo.countByFilter.mockResolvedValue(5);
+      mockBookingsRepo.getByFiltersWithPagination.mockResolvedValue(mockBookings);
+
+      await bookingsService.getBookings({ page: -5 });
+
+      const callArgs = mockBookingsRepo.getByFiltersWithPagination.mock.calls[0][0];
+      expect(callArgs.skip).toBe(0);
+    });
+
+    it("should enforce maximum limit of 100", async () => {
+      const mockBookings = [];
+      mockBookingsRepo.countByFilter.mockResolvedValue(0);
+      mockBookingsRepo.getByFiltersWithPagination.mockResolvedValue(mockBookings);
+
+      await bookingsService.getBookings({ limit: 200 });
+
+      const callArgs = mockBookingsRepo.getByFiltersWithPagination.mock.calls[0][0];
+      expect(callArgs.limit).toBe(100);
+    });
+
+    it("should handle all valid sort fields", async () => {
+      const validFields = ["date", "time", "clientName", "createdAt", "status"];
+      mockBookingsRepo.countByFilter.mockResolvedValue(1);
+      const mockBooking = { _id: "1", clientName: "John Doe" };
+
+      for (const field of validFields) {
+        jest.clearAllMocks();
+        mockBookingsRepo.countByFilter.mockResolvedValue(1);
+        mockBookingsRepo.getByFiltersWithPagination.mockResolvedValue([mockBooking]);
+
+        await bookingsService.getBookings({ sortBy: field, order: "desc" });
+
+        const callArgs = mockBookingsRepo.getByFiltersWithPagination.mock.calls[0][0];
+        expect(callArgs.sort[field]).toBe(-1);
+      }
+    });
+  });
+
+  describe("getBookingsByClient", () => {
+    it("should return bookings with services for a specific client", async () => {
+      const mockBooking = {
+        _id: "bookingId",
+        clientName: "Juan Perez",
+        clientEmail: "juan@example.com",
+        date: "2023-10-27",
+        time: "10:00",
+        status: "pendiente",
+        services: [
+          { service: "serviceId1", quantity: 2 },
+          { service: "serviceId2", quantity: 1 },
+        ],
+      };
+      mockBookingsRepo.getByClientIdWithServices.mockResolvedValue([mockBooking]);
+
+      const result = await bookingsService.getBookingsByClient("clientId123");
+
+      expect(mockBookingsRepo.getByClientIdWithServices).toHaveBeenCalledWith("clientId123");
+      expect(result).toEqual([mockBooking]);
+    });
+
+    it("should return empty array when client has no bookings", async () => {
+      mockBookingsRepo.getByClientIdWithServices.mockResolvedValue([]);
+
+      const result = await bookingsService.getBookingsByClient("clientIdNonExistent");
+
+      expect(result).toEqual([]);
+      expect(mockBookingsRepo.getByClientIdWithServices).toHaveBeenCalledWith("clientIdNonExistent");
+    });
+
+    it("should return multiple bookings for a client with many appointments", async () => {
+      const mockBooking1 = { _id: "1", clientEmail: "test@example.com", date: "2023-10-27" };
+      const mockBooking2 = { _id: "2", clientEmail: "test@example.com", date: "2023-10-28" };
+      const mockBooking3 = { _id: "3", clientEmail: "test@example.com", date: "2023-10-29" };
+      mockBookingsRepo.getByClientIdWithServices.mockResolvedValue([mockBooking1, mockBooking2, mockBooking3]);
+
+      const result = await bookingsService.getBookingsByClient("test@example.com");
+
+      expect(result).toHaveLength(3);
+      expect(mockBookingsRepo.getByClientIdWithServices).toHaveBeenCalledWith("test@example.com");
+    });
+  });
+
+  describe("createBooking edge cases", () => {
+    it("should default status to pendiente when not provided", async () => {
+      const bookingData = { clientName: "Alice", clientEmail: "alice@test.com", date: "2023-11-01", time: "14:00" };
+      const createdBooking = { ...bookingData, _id: "new1", status: "pendiente", services: [] };
+      mockBookingsRepo.create.mockResolvedValue(createdBooking);
+
+      const result = await bookingsService.createBooking(bookingData);
+
+      expect(result.status).toBe("pendiente");
+      expect(mockBookingsRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({ status: "pendiente" })
+      );
+    });
+  });
+
+  describe("getBookings edge cases", () => {
+    it("should correctly compute hasNextPage when not on last page", async () => {
+      const mockBookings = [{ _id: "1", clientName: "Test" }];
+      mockBookingsRepo.countByFilter.mockResolvedValue(20);
+      mockBookingsRepo.getByFiltersWithPagination.mockResolvedValue(mockBookings);
+
+      const result = await bookingsService.getBookings({ page: 1, limit: 10 });
+
+      expect(result.meta.hasNextPage).toBe(true);
+      expect(result.meta.hasPrevPage).toBe(false);
+    });
+
+    it("should correctly compute hasPrevPage when on first page", async () => {
+      const mockBookings = [{ _id: "1", clientName: "Test" }];
+      mockBookingsRepo.countByFilter.mockResolvedValue(20);
+      mockBookingsRepo.getByFiltersWithPagination.mockResolvedValue(mockBookings);
+
+      const result = await bookingsService.getBookings({ page: 2, limit: 10 });
+
+      expect(result.meta.hasPrevPage).toBe(true);
+      expect(result.meta.hasNextPage).toBe(false);
     });
   });
 });

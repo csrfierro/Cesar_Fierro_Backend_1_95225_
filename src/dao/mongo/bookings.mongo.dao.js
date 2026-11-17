@@ -30,4 +30,9 @@ export default class BookingsMongoDAO {
       runValidators: true,
     }).lean();
   }
+
+  async deleteOne(id) {
+    if (!mongoose.isValidObjectId(id)) return null;
+    return BookingModel.findByIdAndDelete(id).lean();
+  }
 }
