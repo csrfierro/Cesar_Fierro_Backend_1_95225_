@@ -7,11 +7,11 @@ import { z } from "zod";
 export const serviceCreateSchema = z.object({
   name: z
     .string()
-    .min(1, "name debe ser un texto no vacio")
+    .min(2, "name debe tener al menos 2 caracteres")
     .trim(),
   description: z
     .string()
-    .min(1, "description debe ser un texto no vacio")
+    .min(2, "description debe tener al menos 2 caracteres")
     .trim(),
   duration: z
     .number()
@@ -35,12 +35,12 @@ export const serviceCreateSchema = z.object({
 export const serviceUpdateSchema = z.object({
   name: z
     .string()
-    .min(1, "name debe ser un texto no vacio")
+    .min(2, "name debe tener al menos 2 caracteres")
     .trim()
     .optional(),
   description: z
     .string()
-    .min(1, "description debe ser un texto no vacio")
+    .min(2, "description debe tener al menos 2 caracteres")
     .trim()
     .optional(),
   duration: z

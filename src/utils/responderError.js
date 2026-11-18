@@ -7,5 +7,12 @@ export const responderError = (res, error) => {
   if (error instanceof ValidationError) statusCode = 400;
   else if (error instanceof NotFoundError) statusCode = 404;
 
-  res.status(statusCode).json({ status: "error", message: error.message });
+  let message = "An error occurred";
+  if (error !== null && error !== undefined && typeof error === "object" && typeof error.message === "string") {
+    message = error.message;
+  } else if (typeof error === "string") {
+    message = error;
+  }
+
+  res.status(statusCode).json({ status: "error", message });
 };

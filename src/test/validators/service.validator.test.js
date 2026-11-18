@@ -34,7 +34,7 @@ describe("Service Validator Tests", () => {
       };
       const result = serviceCreateSchema.safeParse(invalidData);
       expect(result.success).toBe(false);
-      expect(result.error.issues[0].message).toContain("name debe ser un texto no vacio");
+      expect(result.error.issues[0].message).toContain("name debe tener al menos 2 caracteres");
     });
 
     test("debe fallar si el precio es negativo o cero", () => {

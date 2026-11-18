@@ -2,6 +2,10 @@
  * Configuración de Jest para el proyecto
  */
 
+/**
+ * Configuración de Jest para el proyecto
+ */
+
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 
@@ -40,7 +44,4 @@ export default {
   coverageReporters: ['text', 'lcov', 'html'],
   testTimeout: 10000,
   setupFilesAfterEnv: ['./src/test/setup.js'],
-  moduleNameMapper: {
-    '^(\\.{1,2}/.*)\\.js$': '$1'
-  }
 };
