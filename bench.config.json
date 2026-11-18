@@ -15,7 +15,7 @@
   "tasks": {
     "t1": {
       "type": "explain",
-      "prompt": "No modifiques ningún archivo. Explicame paso a paso qué pasa cuando llega un POST para crear una reserva: desde el router hasta que se persiste. Nombrá cada archivo y función por la que pasa, qué validaciones se aplican y qué errores puede devolver. Después listá 2 puntos débiles del diseño. Al terminar llamá a finish con tu explicación completa.",
+      "prompt": "Actuá como un Senior Developer haciendo un Code Review. No modifiques ningún archivo. Explicá paso a paso qué pasa cuando llega un POST a /api/bookings para crear una reserva: desde el router hasta que se guarda en la base de datos. Nombrá los archivos y funciones clave. Después, identificá 1 vulnerabilidad de seguridad o mala práctica de diseño en ese flujo, y proponé cómo solucionarla. Al terminar llamá a finish con tu explicación.",
       "expectMentions": [
         "bookings.router",
         "validateRequest",
@@ -69,17 +69,20 @@
     "t4": {
       "type": "feature",
       "prompt": "Quiero agregar un campo virtual 'totalPrice' a las reservas. Cuando se obtiene una reserva por ID, debe incluir el precio total calculado como la suma de (precio del servicio * cantidad) para todos los servicios de la reserva. No modifiques los tests existentes. Al terminar llamá a finish.",
-      "protected": ["src/test"],
+      "protected": [
+        "src/test"
+      ],
       "hiddenTest": "t4.hidden.test.js",
       "hiddenDest": "src/test/hidden/t4.hidden.test.js"
     },
     "t5": {
       "type": "feature",
       "prompt": "Quiero agregar una funcionalidad de 'Reserva Rápida'. Creá un nuevo endpoint POST /api/bookings/quick que reciba { clientName, clientEmail, date, time, serviceId }. El endpoint debe crear la reserva y agregar automáticamente el servicio especificado en una sola llamada al servicio (usando el método existente). Al terminar llamá a finish.",
-      "protected": ["src/test"],
+      "protected": [
+        "src/test"
+      ],
       "hiddenTest": "t5.hidden.test.js",
       "hiddenDest": "src/test/hidden/t5.hidden.test.js"
     }
-
   }
 }
