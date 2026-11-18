@@ -105,6 +105,11 @@ function applyMutations(cwd, mutations) {
   return problems;
 }
 
+function commitAll(cwd, msg) {
+  git(cwd, "add", "-A", "--", ".", ":!node_modules");
+  return git(cwd, "-c", "user.name=bench", "-c", "user.email=bench@local", "commit", "-q", "--allow-empty", "-m", msg);
+}
+
 /* ---------------- archivos del proyecto ---------------- */
 const IGNORE = new Set(["node_modules", ".git", "coverage"]);
 function walk(dir, base = dir, out = []) {
