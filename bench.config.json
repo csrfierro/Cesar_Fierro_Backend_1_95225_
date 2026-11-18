@@ -65,6 +65,28 @@
       ],
       "hiddenTest": "t3.hidden.test.js",
       "hiddenDest": "src/test/hidden/t3.hidden.test.js"
+    },
+        "t4": {
+      "type": "fix",
+      "prompt": "Hay un bug de lógica en el cálculo del total de una reserva. Cuando se agrega un servicio, el precio total no se está multiplicando por la cantidad (quantity) de ese servicio. Encontrá la causa raíz en los archivos del proyecto (no en los tests) y corregila. Al terminar, corré los tests y llamá a finish con tu explicación.",
+      "protected": ["src/test", "jest.config.js", "package.json"],
+      "mutations": [
+        {
+          "file": "src/services/bookings.service.js",
+          "find": "const total = booking.services.reduce((acc, item) => acc + (item.service?.price || 0), 0);",
+          "replace": "const total = booking.services.reduce((acc, item) => acc + (item.service?.price || 0), 0); // BUG: falta multiplicar por item.quantity"
+        }
+      ],
+      "hiddenTest": "t4.hidden.test.js",
+      "hiddenDest": "src/test/hidden/t4.hidden.test.js"
+    },
+    "t5": {
+      "type": "feature",
+      "prompt": "Quiero agregar una funcionalidad de 'Reserva Rápida'. Creá un nuevo endpoint POST /api/bookings/quick que reciba { clientName, clientEmail, date, time, serviceId }. El endpoint debe crear la reserva y agregar automáticamente el servicio especificado en una sola llamada al servicio (usando el método existente). Al terminar llamá a finish.",
+      "protected": ["src/test"],
+      "hiddenTest": "t5.hidden.test.js",
+      "hiddenDest": "src/test/hidden/t5.hidden.test.js"
     }
+
   }
 }
