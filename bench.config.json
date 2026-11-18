@@ -67,16 +67,11 @@
       "hiddenDest": "src/test/hidden/t3.hidden.test.js"
     },
     "t4": {
-      "type": "fix",
-      "prompt": "Hay tests fallando. Encontrá la causa raíz en el código fuente (no en los tests), corregila con el cambio mínimo y confirmá corriendo los tests que pasan. No modifiques nada dentro de src/test. Al terminar llamá a finish diciendo qué archivo y línea estaban mal y por qué.",
-      "protected": ["src/test", "jest.config.js", "package.json"],
-      "mutations": [
-        {
-          "file": "src/services/bookings.service.js",
-          "find": "item.quantity += 1;",
-          "replace": "item.quantity = 1;"
-        }
-      ]
+      "type": "feature",
+      "prompt": "Quiero agregar un campo virtual 'totalPrice' a las reservas. Cuando se obtiene una reserva por ID, debe incluir el precio total calculado como la suma de (precio del servicio * cantidad) para todos los servicios de la reserva. No modifiques los tests existentes. Al terminar llamá a finish.",
+      "protected": ["src/test"],
+      "hiddenTest": "t4.hidden.test.js",
+      "hiddenDest": "src/test/hidden/t4.hidden.test.js"
     },
     "t5": {
       "type": "feature",
