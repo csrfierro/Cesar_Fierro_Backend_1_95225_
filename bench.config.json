@@ -1,0 +1,63 @@
+{
+  "ollamaUrl": "http://localhost:11434",
+  "models": [
+    "qwen3.6:35b-a3b",
+    "hf.co/AtomicChat/Ornith-1.5-35B-A3B-GGUF:Q4_K_M",
+    "hf.co/google/gemma-4-12B-it-qat-q4_0-gguf:latest"
+  ],
+  "ctx": 32768,
+  "temperature": 0.2,
+  "seed": 42,
+  "think": null,
+  "maxMinutes": 20,
+  "maxSteps": 40,
+  "runs": 1,
+  "tasks": {
+    "t1": {
+      "type": "explain",
+      "prompt": "No modifiques ningún archivo. Explicame paso a paso qué pasa cuando llega un POST para crear una reserva: desde el router hasta que se persiste. Nombrá cada archivo y función por la que pasa, qué validaciones se aplican y qué errores puede devolver. Después listá 2 puntos débiles del diseño. Al terminar llamá a finish con tu explicación completa.",
+      "expectMentions": [
+        "bookings.router",
+        "validateRequest",
+        "bookingCreateSchema",
+        "bookings.controller",
+        "createBooking",
+        "bookings.service",
+        "validateBookingCreate",
+        "bookings.repository",
+        "BookingsDAO"
+      ],
+      "expectOrder": [
+        "bookings.router",
+        "bookings.controller",
+        "bookings.service",
+        "bookings.repository",
+        "BookingsDAO"
+      ]
+    },
+    "t2": {
+      "type": "fix",
+      "prompt": "Hay tests fallando. Encontrá la causa raíz en el código fuente (no en los tests), corregila con el cambio mínimo y confirmá corriendo los tests que pasan. No modifiques nada dentro de src/test. Al terminar llamá a finish diciendo qué archivo y línea estaban mal y por qué.",
+      "protected": ["src/test", "jest.config.js", "package.json"],
+      "mutations": [
+        {
+          "file": "src/validators/service.validator.js",
+          "find": ".min(2, \"name debe tener al menos 2 caracteres\")",
+          "replace": ".min(99, \"name debe tener al menos 2 caracteres\")"
+        },
+        {
+          "file": "src/services/bookings.service.js",
+          "find": "const validStatuses = [\"pendiente\", \"confirmada\", \"cancelada\"];",
+          "replace": "const validStatuses = [\"pendiente\", \"cancelada\"];"
+        }
+      ]
+    },
+    "t3": {
+      "type": "feature",
+      "prompt": "Quiero evitar el solapamiento de reservas en este proyecto.\n\nRegla: no se puede crear ni modificar una reserva si, para el mismo servicio, existe otra reserva activa cuyo horario se superpone. El horario de una reserva va de su date+time hasta date+time + duration (duration del servicio). Las reservas canceladas (status 'cancelada') no bloquean. Al modificar, la propia reserva no cuenta como conflicto. Dos reservas contiguas (una termina exactamente cuando empieza la otra) NO son conflicto.\n\nRequisitos:\n1. Leé el código relevante antes de escribir nada. No supongas nombres de campos: usá los reales del proyecto (date 'YYYY-MM-DD', time 'HH:MM', services[] con {service, quantity}, service.duration en minutos, status 'pendiente'/'confirmada'/'cancelada').\n2. Creá src/utils/bookingConflict.js que exporte la función pura checkBookingConflict(newBooking, existingBookings, service) y devuelva true o false según la regla.\n3. Agregá ConflictError en src/utils/errors.js siguiendo las convenciones de los errores existentes (clase que extiende Error, igual que ValidationError y NotFoundError), y hacé que responderError lo maneje devolviendo HTTP 409.\n4. Usá la función desde la capa de servicio al crear y modificar reservas, lanzando ConflictError cuando haya conflicto.\n5. Escribí tests nuevos en src/test para la función y para el error. No modifiques los tests existentes.\n6. Corré los tests y dejá todo en verde. Al terminar llamá a finish con un resumen y tus supuestos.",
+      "protected": ["src/test"],
+      "hiddenTest": "t3.hidden.test.js",
+      "hiddenDest": "src/test/hidden/t3.hidden.test.js"
+    }
+  }
+}
