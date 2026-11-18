@@ -115,6 +115,14 @@ function makeWorktree(ref, label) {
   const nm = path.join(REPO, "node_modules");
   if (fs.existsSync(nm))
     fs.symlinkSync(nm, path.join(dir, "node_modules"), "junction");
+  // Si los archivos del benchmark están commiteados dentro del proyecto, se borran de la copia:
+  // si no, el modelo podría leer los tests ocultos que van embebidos en BENCH_config.mjs.
+  // Se commitea el borrado para que no cuente como un cambio hecho por el modelo.
+  const own = fs.readdirSync(dir).filter((n) => n.startsWith("BENCH_"));
+  if (own.length) {
+    for (const n of own) fs.rmSync(path.join(dir, n), { recursive: true, force: true });
+    commitAll(dir, "bench: ocultar archivos del benchmark");
+  }
   return dir;
 }
 function removeWorktree(dir) {
