@@ -13,9 +13,9 @@
   "maxSteps": 40,
   "runs": 1,
   "tasks": {
-        "t1": {
+    "t1": {
       "type": "explain",
-      "prompt": "Actuá como un Senior Developer. No modifiques ningún archivo. Para responder, PRIMERO usá la herramienta read_file para leer src/routes/bookings.router.js, src/controllers/bookings.controller.js y src/services/bookings.service.js. Luego, explicá paso a paso qué pasa cuando llega un POST a /api/bookings para crear una reserva: desde el router hasta que se guarda en la base de datos. Nombrá los archivos y funciones clave. Después, identificá 1 vulnerabilidad de seguridad o mala práctica de diseño en ese flujo, y proponé cómo solucionarla. Al terminar llamá a finish con tu explicación.",
+      "prompt": "Actuá como un Senior Developer. Tenés el código de los archivos principales a continuación. Explicá paso a paso qué pasa cuando llega un POST a /api/bookings para crear una reserva: desde el router hasta que se guarda en la base de datos. Nombrá los archivos y funciones clave. Después, identificá 1 vulnerabilidad de seguridad o mala práctica de diseño en ese flujo, y proponé cómo solucionarla. Al terminar llamá a finish con tu explicación.",
       "expectMentions": [
         "bookings.router",
         "validateRequest",

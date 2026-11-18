@@ -237,7 +237,26 @@ async function unload(model) {
 async function runAgent(model, task, cwd) {
   const st = { invalid: 0, testRuns: 0, finishSummary: "" };
   const exec = makeExecutor(cwd, st);
-  const messages = [{ role: "system", content: SYSTEM }, { role: "user", content: task.prompt }];
+  c  let promptText = task.prompt;
+  
+  // Si la tarea es de explicación, inyectamos el código directamente en el prompt
+  // para evitar que el modelo adivine o falle al usar read_file.
+  if (task.type === "explain") {
+    try {
+      const filesToRead = ["src/routes/bookings.router.js", "src/controllers/bookings.controller.js", "src/services/bookings.service.js"];
+      let codeContext = "\n\n--- CÓDIGO DEL PROYECTO ---\n";
+      for (const f of filesToRead) {
+        if (fs.existsSync(path.join(cwd, f))) {
+          codeContext += `\nArchivo: ${f}\n\`\`\`javascript\n${fs.readFileSync(path.join(cwd, f), "utf8")}\n\`\`\`\n`;
+        }
+      }
+      promptText += codeContext;
+    } catch (e) {
+      console.error("Error inyectando código:", e.message);
+    }
+  }
+
+  const messages = [{ role: "system", content: SYSTEM }, { role: "user", content: promptText }];
   const m = { steps: 0, toolCalls: 0, calls: {}, promptTokTotal: 0, promptTokPeak: 0, evalTok: 0, evalNs: 0, thinkingChars: 0, endedBy: "", error: "" };
   const t0 = Date.now(); const deadline = t0 + MAX_MIN * 60000;
   let finalText = "";
