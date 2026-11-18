@@ -1,11 +1,3 @@
-/**
- * Configuración de Jest para el proyecto
- */
-
-/**
- * Configuración de Jest para el proyecto
- */
-
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 
@@ -14,25 +6,10 @@ const __dirname = dirname(__filename);
 
 export default {
   testEnvironment: 'node',
-  forceExit: true, // <--- AGREGÁ ESTA LÍNEA
-  transform: {
-    '^.+\\.js$': ['babel-jest', {
-      presets: [
-        ['@babel/preset-env', {
-          targets: {
-            node: 'current'
-          }
-        }]
-      ]
-    }]
-  },
-  transformIgnorePatterns: [
-    'node_modules/(?!(mongodb-memory-server|mongodb)/)'
-  ],
+  forceExit: true,
+  transform: {},
   moduleFileExtensions: ['js', 'json', 'mjs'],
-  testMatch: [
-    '**/test/**/*.test.js'
-  ],
+  testMatch: ['**/test/**/*.test.js'],
   collectCoverageFrom: [
     'src/**/*.js',
     '!src/server.js',

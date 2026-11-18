@@ -1,42 +1,26 @@
-/**
- * Setup file para Jest
- * Se ejecuta antes de cada test suite
- */
-
-const { MongoMemoryServer } = require('mongodb-memory-server');
-const mongoose = require('mongoose');
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import mongoose from 'mongoose';
+import { beforeAll, afterEach, afterAll } from '@jest/globals';
 
 let mongoServer;
 
 beforeAll(async () => {
-  // Iniciar MongoDB Memory Server
   mongoServer = await MongoMemoryServer.create();
-  const mongoUri = mongoServer.getUri();
-  
-  // Conectar a MongoDB
-  await mongoose.connect(mongoUri);
-  
-  console.log('MongoDB Memory Server iniciado en:', mongoUri);
+  const uri = mongoServer.getUri();
+  await mongoose.connect(uri);
 });
 
-beforeEach(async () => {
-  // Limpiar colecciones antes de cada test
-  const models = mongoose.models;
-  const collectionNames = Object.keys(models);
-  
-  for (const collectionName of collectionNames) {
-    const model = models[collectionName];
-    await model.deleteMany({});
+afterEach(async () => {
+  const collections = mongoose.connection.collections;
+  for (const key in collections) {
+    const collection = collections[key];
+    await collection.deleteMany();
   }
-  
-  console.log('Colecciones limpiadas para nuevos tests');
 });
 
 afterAll(async () => {
-  // Desconectar y cerrar MongoDB Memory Server
   await mongoose.disconnect();
   if (mongoServer) {
     await mongoServer.stop();
-    console.log('MongoDB Memory Server detenido');
   }
 });

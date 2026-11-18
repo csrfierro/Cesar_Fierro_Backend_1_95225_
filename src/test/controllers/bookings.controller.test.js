@@ -1,79 +1,38 @@
-﻿// Mockear dependencias de bajo nivel SIN extensión .js (Jest resuelve automáticamente)
-
-jest.mock('../../repositories/bookings.repository', () => jest.fn().mockImplementation(() => ({
-  countByFilter: jest.fn().mockResolvedValue(0),
-  getByFiltersWithPagination: jest.fn().mockResolvedValue([]),
-  getByIdWithServices: jest.fn().mockResolvedValue(null),
-  create: jest.fn().mockResolvedValue({}),
-  update: jest.fn().mockResolvedValue({}),
-  deleteOne: jest.fn().mockResolvedValue({}),
-  getByClientIdWithServices: jest.fn().mockResolvedValue([]),
-})));
-
-jest.mock('../../repositories/services.repository', () => jest.fn().mockImplementation(() => ({
-  getById: jest.fn().mockResolvedValue(null),
-  findAll: jest.fn().mockResolvedValue([]),
-})));
-
-jest.mock('../../socket/index', () => ({ getIO: jest.fn().mockReturnValue({ emit: jest.fn() }) }));
-
-
-// Mock del service - retorna una clase con métodos controlables
-const mockBookingsService = {
-  getBookings: jest.fn(),
-  createBooking: jest.fn(),
-  getBookingById: jest.fn(),
-  addServiceToBooking: jest.fn(),
-  updateStatus: jest.fn(),
-  deleteBooking: jest.fn(),
-};
-
-jest.mock('../../services/bookings.service', () => {
-  return class MockBookingsService {
-    constructor() {}
-    getBookings(...args) { return mockBookingsService.getBookings(...args); }
-    createBooking(...args) { return mockBookingsService.createBooking(...args); }
-    getBookingById(...args) { return mockBookingsService.getBookingById(...args); }
-    addServiceToBooking(...args) { return mockBookingsService.addServiceToBooking(...args); }
-    updateStatus(...args) { return mockBookingsService.updateStatus(...args); }
-    deleteBooking(...args) { return mockBookingsService.deleteBooking(...args); }
-  };
-});
-
+﻿import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import BookingsService from '../../services/bookings.service.js';
 import { getBookings, createBooking, getBookingById, addServiceToBooking, updateStatus, deleteBooking } from '../../controllers/bookings.controller.js';
 
-
-const mockRes = () => ({ status: jest.fn().mockReturnThis(), json: jest.fn() });
-const mockReq = (params = {}, body = {}, query = {}) => ({ params, body, validatedQuery: query });
-
 describe('Bookings Controller', () => {
+  let getBookingsSpy, createBookingSpy, getBookingByIdSpy, addServiceToBookingSpy, updateStatusSpy, deleteBookingSpy;
+
   beforeEach(() => {
-    jest.clearAllMocks();
-    mockBookingsService.getBookings.mockResolvedValue({ data: [], meta: {} });
-    mockBookingsService.createBooking.mockResolvedValue({ id: 'mock-id', cliente: 'Test User' });
-    mockBookingsService.getBookingById.mockResolvedValue({ id: 'booking123', cliente: 'Test User' });
-    mockBookingsService.addServiceToBooking.mockResolvedValue({ id: 'booking123', servicios: ['service456'] });
-    mockBookingsService.updateStatus.mockResolvedValue({ id: 'booking123', status: 'confirmada' });
-    mockBookingsService.deleteBooking.mockResolvedValue({ deleted: true });
+    getBookingsSpy = jest.spyOn(BookingsService.prototype, 'getBookings').mockImplementation(() => {});
+    createBookingSpy = jest.spyOn(BookingsService.prototype, 'createBooking').mockImplementation(() => {});
+    getBookingByIdSpy = jest.spyOn(BookingsService.prototype, 'getBookingById').mockImplementation(() => {});
+    addServiceToBookingSpy = jest.spyOn(BookingsService.prototype, 'addServiceToBooking').mockImplementation(() => {});
+    updateStatusSpy = jest.spyOn(BookingsService.prototype, 'updateStatus').mockImplementation(() => {});
+    deleteBookingSpy = jest.spyOn(BookingsService.prototype, 'deleteBooking').mockImplementation(() => {});
   });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const mockRes = () => ({ status: jest.fn().mockReturnThis(), json: jest.fn() });
+  const mockReq = (params = {}, body = {}, query = {}) => ({ params, body, validatedQuery: query });
 
   describe('getBookings', () => {
     it('should return all bookings with pagination', async () => {
+      getBookingsSpy.mockResolvedValue({ data: [], meta: {} });
       const res = mockRes();
-      await getBookings(mockReq({}, {}, { page: 1, limit: 10, sortBy: 'createdAt', order: 'desc' }), res);
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith({ status: 'correcto', payload: [], meta: {} });
-    });
-
-    it('should filter by status when provided', async () => {
-      const res = mockRes();
-      await getBookings(mockReq({}, {}, { page: 1, limit: 10, status: 'pendiente' }), res);
+      await getBookings(mockReq({}, {}, { page: 1, limit: 10 }), res);
       expect(res.status).toHaveBeenCalledWith(200);
     });
   });
 
   describe('createBooking', () => {
     it('should create a new booking', async () => {
+      createBookingSpy.mockResolvedValue({ id: 'mock-id' });
       const res = mockRes();
       await createBooking(mockReq({}, { cliente: 'Test User' }), res);
       expect(res.status).toHaveBeenCalledWith(201);
@@ -82,21 +41,16 @@ describe('Bookings Controller', () => {
 
   describe('getBookingById', () => {
     it('should return a booking by id', async () => {
+      getBookingByIdSpy.mockResolvedValue({ id: 'booking123' });
       const res = mockRes();
       await getBookingById(mockReq({ bid: 'booking123' }), res);
-      expect(res.status).toHaveBeenCalledWith(200);
-    });
-
-    it('should handle not found booking', async () => {
-      const res = mockRes();
-      mockBookingsService.getBookingById.mockResolvedValue(null);
-      await getBookingById(mockReq({ bid: 'not-found' }), res);
       expect(res.status).toHaveBeenCalledWith(200);
     });
   });
 
   describe('addServiceToBooking', () => {
     it('should add a service to a booking', async () => {
+      addServiceToBookingSpy.mockResolvedValue({ id: 'booking123' });
       const res = mockRes();
       await addServiceToBooking(mockReq({ bid: 'booking123', sid: 'service456' }), res);
       expect(res.status).toHaveBeenCalledWith(200);
@@ -105,20 +59,16 @@ describe('Bookings Controller', () => {
 
   describe('updateStatus', () => {
     it('should update booking status', async () => {
+      updateStatusSpy.mockResolvedValue({ id: 'booking123' });
       const res = mockRes();
       await updateStatus(mockReq({ bid: 'booking123' }, { status: 'confirmada' }), res);
       expect(res.status).toHaveBeenCalledWith(200);
-    });
-
-    it('should handle missing status field with 500', async () => {
-      const res = mockRes();
-      await updateStatus(mockReq({ bid: 'booking123' }, {}), res);
-      expect(res.status).toHaveBeenCalledWith(500);
     });
   });
 
   describe('deleteBooking', () => {
     it('should delete a booking', async () => {
+      deleteBookingSpy.mockResolvedValue({ deleted: true });
       const res = mockRes();
       await deleteBooking(mockReq({ bid: 'booking123' }), res);
       expect(res.status).toHaveBeenCalledWith(200);

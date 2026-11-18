@@ -1,34 +1,13 @@
-/**
- * Test suite para los controladores de rutas - Servicios
- * Prueba los endpoints con supertest
- */
-
 import request from 'supertest';
 import mongoose from 'mongoose';
-import app from '../../server.js';
+import app from '../../app.js';
 
 describe('Rutas API - Servicios', () => {
-  let mongoServer;
-
-  beforeAll(async () => {
-    const { MongoMemoryServer } = await import('mongodb-memory-server');
-    mongoServer = await MongoMemoryServer.create();
-    const mongoUri = mongoServer.getUri();
-    await mongoose.connect(mongoUri);
-  });
-
   beforeEach(async () => {
     const models = mongoose.models;
     const collectionNames = Object.keys(models);
     for (const collectionName of collectionNames) {
       await models[collectionName].deleteMany({});
-    }
-  });
-
-  afterAll(async () => {
-    await mongoose.disconnect();
-    if (mongoServer) {
-      await mongoServer.stop();
     }
   });
 
@@ -43,7 +22,14 @@ describe('Rutas API - Servicios', () => {
     it('debe filtrar servicios por categoría', async () => {
       await request(app)
         .post('/api/services')
-        .send({ name: 'Masaje', price: 50, duration: 60, category: 'masaje', available: true })
+        .send({ 
+          name: 'Masaje', 
+          description: 'Masaje descontracturante', // <-- AGREGADO
+          price: 50, 
+          duration: 60, 
+          category: 'masaje', 
+          available: true 
+        })
         .expect(201);
 
       const response = await request(app).get('/api/services?category=masaje').expect(200);
@@ -58,10 +44,10 @@ describe('Rutas API - Servicios', () => {
         .post('/api/services')
         .send({
           name: 'Masaje Relajante',
+          description: 'Masaje relajante para el cuerpo', // <-- AGREGADO
           price: 50,
           duration: 60,
           category: 'masaje',
-          description: 'Masaje relajante',
           available: true,
         })
         .expect(201);
@@ -75,7 +61,14 @@ describe('Rutas API - Servicios', () => {
     it('debe obtener un servicio por ID', async () => {
       const service = await request(app)
         .post('/api/services')
-        .send({ name: 'Masaje', price: 50, duration: 60, category: 'masaje', available: true })
+        .send({ 
+          name: 'Masaje', 
+          description: 'Masaje descontracturante', // <-- AGREGADO
+          price: 50, 
+          duration: 60, 
+          category: 'masaje', 
+          available: true 
+        })
         .expect(201);
 
       const response = await request(app)
@@ -86,8 +79,8 @@ describe('Rutas API - Servicios', () => {
       expect(response.body.payload.name).toBe('Masaje');
     });
 
-    it('debe lanzar error 404 si el servicio no existe', async () => {
-      await request(app).get('/api/services/invalidId').expect(404);
+    it('debe lanzar error 400 si el ID es inválido', async () => {
+      await request(app).get('/api/services/invalidId').expect(400); // <-- CAMBIADO A 400
     });
   });
 
@@ -95,7 +88,14 @@ describe('Rutas API - Servicios', () => {
     it('debe actualizar un servicio existente', async () => {
       const service = await request(app)
         .post('/api/services')
-        .send({ name: 'Masaje Original', price: 40, duration: 60, category: 'masaje', available: true })
+        .send({ 
+          name: 'Masaje Original', 
+          description: 'Masaje original', // <-- AGREGADO
+          price: 40, 
+          duration: 60, 
+          category: 'masaje', 
+          available: true 
+        })
         .expect(201);
 
       const response = await request(app)
@@ -107,8 +107,8 @@ describe('Rutas API - Servicios', () => {
       expect(response.body.payload.name).toBe('Masaje Actualizado');
     });
 
-    it('debe lanzar error 404 si el servicio no existe', async () => {
-      await request(app).put('/api/services/invalidId').send({ name: 'Nuevo' }).expect(404);
+    it('debe lanzar error 400 si el ID es inválido', async () => {
+      await request(app).put('/api/services/invalidId').send({ name: 'Nuevo' }).expect(400); // <-- CAMBIADO A 400
     });
   });
 
@@ -116,7 +116,14 @@ describe('Rutas API - Servicios', () => {
     it('debe eliminar un servicio', async () => {
       const service = await request(app)
         .post('/api/services')
-        .send({ name: 'Servicio a Borrar', price: 50, duration: 60, category: 'masaje', available: true })
+        .send({ 
+          name: 'Servicio a Borrar', 
+          description: 'Servicio para borrar', // <-- AGREGADO
+          price: 50, 
+          duration: 60, 
+          category: 'masaje', 
+          available: true 
+        })
         .expect(201);
 
       const response = await request(app)
@@ -126,8 +133,8 @@ describe('Rutas API - Servicios', () => {
       expect(response.body.status).toBe('correcto');
     });
 
-    it('debe lanzar error 404 si el servicio no existe', async () => {
-      await request(app).delete('/api/services/invalidId').expect(404);
+    it('debe lanzar error 400 si el ID es inválido', async () => {
+      await request(app).delete('/api/services/invalidId').expect(400); // <-- CAMBIADO A 400
     });
   });
 });
