@@ -14,6 +14,7 @@ const __dirname = dirname(__filename);
 
 export default {
   testEnvironment: 'node',
+  forceExit: true, // <--- AGREGÁ ESTA LÍNEA
   transform: {
     '^.+\\.js$': ['babel-jest', {
       presets: [
