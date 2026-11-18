@@ -215,6 +215,9 @@ export default {
   "think": null,
   "maxMinutes": 20,
   "maxSteps": 40,
+  // Corta la corrida (endedBy "stuck") cuando el modelo repite esta cantidad de lecturas o
+  // búsquedas que ya había hecho, sin haber modificado nada en el medio. 0 = desactivado.
+  "stuckLimit": 6,
   "runs": 1,
   "tasks": {
     // Nivel 1/8 — explain: el código viene inyectado en el prompt; solo hay que leer y explicar, sin herramientas.

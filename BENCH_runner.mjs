@@ -66,6 +66,9 @@ const THINK =
 const CTX = Number(cfg.ctx || 32768);
 const MAX_MIN = Number(cfg.maxMinutes || 20);
 const MAX_STEPS = Number(cfg.maxSteps || 40);
+// Corta la corrida si el modelo repite esta cantidad de llamadas que ya había hecho sin haber
+// cambiado nada en el medio (releer los mismos archivos, repetir búsquedas). 0 = desactivado.
+const STUCK_LIMIT = Number(cfg.stuckLimit ?? 6);
 const BASE_SEED = Number(cfg.seed ?? 42);
 // Con runs > 1, cada corrida usa una semilla distinta (seed, seed+1, ...): con la misma semilla
 // las corridas serían casi idénticas y el promedio no mediría variabilidad real.
@@ -377,10 +380,19 @@ function makeExecutor(cwd, st) {
       (typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs ?? {}));
     if (sig === st.lastSig) st.repeatedCalls++;
     st.lastSig = sig;
+    // Llamada ya hecha antes (aunque no sea la anterior) y sin cambios en el medio.
+    // run_tests y finish se excluyen: repetirlos es normal.
+    if (READS.has(name)) {
+      if (st.seen.has(sig)) st.duplicateCalls++;
+      else st.seen.add(sig);
+    }
     const result = String(inner(name, rawArgs));
     if (result.startsWith("ERROR")) st.toolErrors++;
     if (READS.has(name) && !st.wrote) st.readsBeforeWrite++;
-    if (WRITES.has(name) && result === "OK") st.wrote = true;
+    if (WRITES.has(name) && result === "OK") {
+      st.wrote = true;
+      st.seen.clear(); // el proyecto cambió: volver a leer es legítimo
+    }
     return result;
   };
 }
@@ -542,6 +554,8 @@ async function runAgent(model, task, cwd) {
     toolErrors: 0,
     repeatedCalls: 0,
     readsBeforeWrite: 0,
+    duplicateCalls: 0,
+    seen: new Set(),
     wrote: false,
     lastSig: "",
   };
@@ -640,6 +654,10 @@ async function runAgent(model, task, cwd) {
       const result = exec(name, c.function?.arguments);
       messages.push({ role: "tool", tool_name: name, content: String(result) });
       if (name === "finish") finished = true;
+    }
+    if (!finished && STUCK_LIMIT > 0 && st.duplicateCalls >= STUCK_LIMIT) {
+      m.endedBy = "stuck";
+      break;
     }
     if (finished) {
       // Juntamos todo el texto que dijo el modelo (su mensaje previo + el resumen de finish)
@@ -1277,6 +1295,7 @@ async function main() {
             invalidToolCalls: a.st.invalid,
             toolErrors: a.st.toolErrors,
             repeatedCalls: a.st.repeatedCalls,
+            duplicateCalls: a.st.duplicateCalls,
             readsBeforeWrite: a.st.readsBeforeWrite,
             testRuns: a.st.testRuns,
             evalTokens: a.m.evalTok,
