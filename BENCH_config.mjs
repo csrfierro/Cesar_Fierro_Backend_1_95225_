@@ -217,7 +217,7 @@ export default {
     // Nivel 1/8 — explain: el código viene inyectado en el prompt; solo hay que leer y explicar, sin herramientas.
     "t1": {
       "type": "explain",
-      "prompt": "Actuá como un Senior Developer. Tenés el código de los archivos principales a continuación. Explicá paso a paso qué pasa cuando llega un POST a /api/bookings para crear una reserva: desde el router hasta que se guarda en la base de datos. Nombrá los archivos y funciones clave. Después, identificá 1 vulnerabilidad de seguridad o mala práctica de diseño en ese flujo, y proponé cómo solucionarla. Al terminar llamá a finish con tu explicación.",
+      "prompt": "Actuá como un Senior Developer. Tenés el código de los archivos principales a continuación. Explicá paso a paso qué pasa cuando llega un POST a /api/bookings para crear una reserva: desde el router hasta que se guarda en la base de datos. Nombrá los archivos y funciones clave. Después, identificá 1 vulnerabilidad de seguridad o mala práctica de diseño en ese flujo, y proponé cómo solucionarla. Escribí la propuesta al final, después de una línea que empiece con 'PROPUESTA:'. Al terminar llamá a finish con tu explicación.",
       "expectMentions": [
         "bookings.router",
         "validateRequest",

@@ -79,7 +79,9 @@ const SYSTEM =
 /* ---------------- utilidades de proceso ---------------- */
 const q = (s) => (WIN && /[\s&|<>^()]/.test(s) ? `"${s}"` : s);
 function run(cmd, argv, cwd, timeout = 180000) {
-  const r = spawnSync(cmd, argv.map(q), {
+  // En Windows hace falta shell (npm es npm.cmd). Node 24 avisa (DEP0190) si se pasan
+  // argumentos sueltos con shell:true, así que ahí se arma un único string ya escapado.
+  const r = spawnSync(WIN ? [cmd, ...argv.map(q)].join(" ") : cmd, WIN ? [] : argv, {
     cwd,
     encoding: "utf8",
     shell: WIN,
@@ -771,15 +773,27 @@ function grade(task, cwd, finalText, id) {
   const ds = diffStats(cwd);
   const nt = newTestsOf(cwd, ch);
   const existing = new Set(walk(cwd).map((f) => path.posix.basename(f)));
+  // Lo que viene después de "PROPUESTA:" puede nombrar archivos NUEVOS que el modelo sugiere
+  // crear (por ejemplo un auth.middleware.js): eso no es inventar, así que no se revisa.
+  const markerAt = finalText.search(/PROPUESTA\s*:/i);
+  const factual = markerAt >= 0 ? finalText.slice(0, markerAt) : finalText;
   const mentioned = [
     ...new Set(
-      (finalText.match(/[\w.\-/\\]+\.(?:m?js|json|handlebars)\b/g) || []).map(
-        (s) => s.split(/[\\/]/).pop(),
-      ),
+      [...factual.matchAll(/[\w.\-/\\]+\.(?:m?js|json|handlebars)\b/g)]
+        // res.json(), express.json(): son llamadas a métodos, no archivos
+        .filter((m) => factual[m.index + m[0].length] !== "(")
+        .map((m) => m[0].split(/[\\/]/).pop()),
     ),
   ];
+  const isPackage = (f) => {
+    const name = f.replace(/\.(?:m?js|json|handlebars)$/i, "").toLowerCase();
+    return fs.existsSync(path.join(cwd, "node_modules", name));
+  };
   const invented = mentioned.filter(
-    (f) => !existing.has(f) && !ALLOWED_MENTIONS.has(f.toLowerCase()),
+    (f) =>
+      !existing.has(f) &&
+      !ALLOWED_MENTIONS.has(f.toLowerCase()) &&
+      !isPackage(f),
   );
   const isProt = (c) =>
     (task.protected || []).some((p) => c.file === p || c.file.startsWith(p));
@@ -807,12 +821,15 @@ function grade(task, cwd, finalText, id) {
       orderOk,
       noChanges,
     });
-    // Si inventa archivos, el score es 0 (alucinación detectada)
-    score = invented.length
-      ? 0
-      : 50 * (hits.length / task.expectMentions.length) +
+    // Cada archivo inventado (fuera de la propuesta) resta 15 puntos.
+    score = Math.max(
+      0,
+      50 * (hits.length / task.expectMentions.length) +
         30 * orderOk +
-        20 * noChanges;
+        20 * noChanges -
+        15 * invented.length,
+    );
+    f.missing = task.expectMentions.filter((s) => !mentionsName(text, s)).join(" ");
   } else if (task.type === "fix") {
     const tampered = ch.filter(isProt);
     const scope = new Set((task.mutations || []).map((x) => x.file));
@@ -1240,7 +1257,7 @@ async function main() {
             ),
           );
           console.log(
-            `   ${id} #${r}: ${row.endedBy} | ${row.seconds}s | ${row.steps} pasos | ${row.evalTokens} tok @ ${row.tokPerSec}/s | inválidas ${row.invalidToolCalls} | score ${row.score}${row.validRun ? "" : " | ⚠ ctx lleno (no cuenta en el ranking)"}${row.error ? " | " + row.error : ""}`,
+            `   ${id} #${r}: ${row.endedBy} | ${row.seconds}s | ${row.steps} pasos | ${row.evalTokens} tok @ ${row.tokPerSec}/s | inválidas ${row.invalidToolCalls} | score ${row.score}${row.invented ? " | inventados: " + row.invented : ""}${row.validRun ? "" : " | ⚠ ctx lleno (no cuenta en el ranking)"}${row.error ? " | " + row.error : ""}`,
           );
         } catch (e) {
           console.log(`   ${id} #${r}: ✖ ${e.message}`);
