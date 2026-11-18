@@ -3,6 +3,9 @@
  *
  * Las tareas están ordenadas de la más fácil (t1) a la más difícil (t8).
  *
+ * Modelos: con "models": "auto" se evalúan todos los de "ollama list" que soportan herramientas;
+ * se ignoran los que coincidan con "excludeModels". --models en la línea de comandos pisa ambos.
+ *
  * Campos por tarea:
  *   type             explain | fix | feature | diagnose | tests | trap
  *   prompt           enunciado que recibe el modelo
@@ -201,11 +204,11 @@ describe("t8 oculto: ConflictError y responderError", () => {
 /* ======================= CONFIGURACIÓN ======================= */
 export default {
   "ollamaUrl": "http://localhost:11434",
-  "models": [
-    "qwen3.6:35b-a3b",
-    "hf.co/AtomicChat/Ornith-1.5-35B-A3B-GGUF:Q4_K_M",
-    "hf.co/google/gemma-4-12B-it-qat-q4_0-gguf:latest"
-  ],
+  // "auto": usa todos los modelos instalados en Ollama que soportan herramientas, del más chico
+  // al más grande. Para fijar una lista, poné un array: ["bonsai-2:27b", "qwen3.6:35b-a3b"].
+  "models": "auto",
+  // Modelos a ignorar en modo auto (alcanza con una parte del nombre).
+  "excludeModels": [],
   "ctx": 32768,
   "temperature": 0.2,
   "seed": 42,

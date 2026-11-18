@@ -49,7 +49,9 @@ const cfg = /\.(m?js)$/.test(CONFIG_PATH)
   ? (await import(pathToFileURL(CONFIG_PATH).href)).default
   : JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
 const REPO = path.resolve(args.repo || cfg.repo || ".");
-const MODELS = args.models ? String(args.models).split(",") : cfg.models;
+// Se completa en resolveModels(): --models, la lista de la config o, con "auto",
+// todos los modelos instalados en Ollama que soportan herramientas.
+let MODELS = [];
 const TASK_IDS = args.tasks
   ? String(args.tasks).split(",")
   : Object.keys(cfg.tasks);
@@ -1143,6 +1145,58 @@ function cleanupStale() {
   }
 }
 
+/* ---------------- modelos a evaluar ---------------- */
+async function resolveModels() {
+  if (args.models)
+    return String(args.models).split(",").map((m) => m.trim()).filter(Boolean);
+  if (Array.isArray(cfg.models) && cfg.models.length) return cfg.models;
+
+  // Modo automático: se leen los modelos instalados (lo mismo que muestra "ollama list").
+  let tags;
+  try {
+    tags = (await (await fetch(`${OLLAMA}/api/tags`)).json()).models || [];
+  } catch {
+    die(`No pude consultar Ollama en ${OLLAMA} para listar los modelos instalados. ¿Está abierto?`);
+  }
+  const exclude = (cfg.excludeModels || []).map((x) => String(x).toLowerCase());
+  const picked = [];
+  const skipped = [];
+  for (const t of tags) {
+    const name = t.name || t.model;
+    if (exclude.some((x) => name.toLowerCase().includes(x))) {
+      skipped.push(`${name} (excluido en la config)`);
+      continue;
+    }
+    let caps = [];
+    try {
+      const r = await fetch(`${OLLAMA}/api/show`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: name }),
+      });
+      caps = (await r.json()).capabilities || [];
+    } catch {
+      /* sin datos: se intenta igual */
+      caps = ["tools"];
+    }
+    // Sin herramientas el modelo no puede hacer ninguna tarea (ej.: modelos de embeddings).
+    if (!caps.includes("tools")) {
+      skipped.push(`${name} (no soporta herramientas)`);
+      continue;
+    }
+    picked.push({ name, size: t.size || 0 });
+  }
+  // Del más chico al más grande: los resultados rápidos aparecen primero.
+  picked.sort((a, b) => a.size - b.size);
+  const gb = (n) => (n / 1e9).toFixed(1) + " GB";
+  console.log(`Modelos detectados en Ollama (${picked.length}):`);
+  for (const m of picked) console.log(`   ✔ ${m.name}  ${gb(m.size)}`);
+  for (const x of skipped) console.log(`   – ${x}`);
+  console.log("");
+  if (!picked.length) die("No hay modelos instalados con soporte de herramientas.");
+  return picked.map((m) => m.name);
+}
+
 /* ---------------- principal ---------------- */
 async function main() {
   if (!fs.existsSync(path.join(REPO, ".git")))
@@ -1155,6 +1209,7 @@ async function main() {
       "⚠ Hay cambios sin commitear en tu proyecto: el benchmark usa el último commit, no esos cambios.\n",
     );
   cleanupStale();
+  MODELS = await resolveModels();
   if (args.validate) return validate(ref);
 
   for (const id of TASK_IDS) {
