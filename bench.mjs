@@ -256,7 +256,28 @@ async function runAgent(model, task, cwd) {
     m.thinkingChars += (res.message.thinking || "").length;
     messages.push(res.message);
     const calls = res.message.tool_calls || [];
-    if (!calls.length) { finalText = res.message.content || ""; m.endedBy = "answer"; break; }
+    if (!calls.length) {
+      // Si el modelo responde con texto pero no llamó a finish, le damos una "ayuda"
+      if (m.steps < MAX_STEPS - 1 && (deadline - Date.now()) > 120000) {
+        let helpMsg = "No has llamado a la herramienta finish. ";
+        
+        // Ayuda específica según el tipo de tarea
+        if (task.type === "fix") {
+          helpMsg += "Recordá que podés usar la herramienta run_tests para verificar si tus cambios hacen pasar los tests. Si ya los corriste y pasan, llamá a finish con tu resumen.";
+        } else if (task.type === "feature") {
+          helpMsg += "Recordá que debés crear los archivos necesarios y usar run_tests para verificar tu implementación. Si ya terminaste, llamá a finish.";
+        } else {
+          helpMsg += "Si ya terminaste, llamá a finish con tu resumen.";
+        }
+        
+        messages.push({ role: "user", content: helpMsg });
+        continue;
+      } else {
+        finalText = res.message.content || "";
+        m.endedBy = "answer";
+        break;
+      }
+    }
     let finished = false;
     for (const c of calls) {
       const name = c.function?.name;
