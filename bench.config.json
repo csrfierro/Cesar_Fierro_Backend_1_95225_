@@ -42,8 +42,8 @@
       "mutations": [
         {
           "file": "src/validators/service.validator.js",
-          "find": "name: z\n    .string()\n    .min(2,",
-          "replace": "name: z\n    .string()\n    .min(99,"
+          "find": ".min(2, \"name debe tener al menos 2 caracteres\")",
+          "replace": ".min(99, \"name debe tener al menos 2 caracteres\")"
         },
         {
           "file": "src/services/bookings.service.js",
