@@ -237,7 +237,7 @@ async function unload(model) {
 async function runAgent(model, task, cwd) {
   const st = { invalid: 0, testRuns: 0, finishSummary: "" };
   const exec = makeExecutor(cwd, st);
-  c  let promptText = task.prompt;
+  let promptText = task.prompt;
   
   // Si la tarea es de explicación, inyectamos el código directamente en el prompt
   // para evitar que el modelo adivine o falle al usar read_file.
