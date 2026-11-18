@@ -318,8 +318,12 @@ function grade(task, cwd, finalText) {
   let score = 0;
 
   if (task.type === "explain") {
-    const text = finalText.toLowerCase();
-    const hits = task.expectMentions.filter((s) => text.includes(s.toLowerCase()));
+     const text = finalText.toLowerCase();
+    // Buscamos la mención ignorando si el modelo le agregó la extensión .js
+    const hits = task.expectMentions.filter((s) => {
+      const cleanS = s.toLowerCase().replace(/\.js$/, "");
+      return text.includes(s.toLowerCase()) || text.includes(cleanS);
+    });
     const idx = task.expectOrder.map((s) => text.indexOf(s.toLowerCase()));
     const orderOk = idx.every((i) => i >= 0) && idx.every((v, i, a) => i === 0 || v > a[i - 1]);
     const noChanges = ch.length === 0;
