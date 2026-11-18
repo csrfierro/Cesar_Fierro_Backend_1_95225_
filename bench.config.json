@@ -35,15 +35,15 @@
         "BookingsDAO"
       ]
     },
-    "t2": {
+        "t2": {
       "type": "fix",
       "prompt": "Hay tests fallando. Encontrá la causa raíz en el código fuente (no en los tests), corregila con el cambio mínimo y confirmá corriendo los tests que pasan. No modifiques nada dentro de src/test. Al terminar llamá a finish diciendo qué archivo y línea estaban mal y por qué.",
       "protected": ["src/test", "jest.config.js", "package.json"],
       "mutations": [
         {
           "file": "src/validators/service.validator.js",
-          "find": ".min(2, \"name debe tener al menos 2 caracteres\")",
-          "replace": ".min(99, \"name debe tener al menos 2 caracteres\")"
+          "find": "name: z\n    .string()\n    .min(2, \"name debe tener al menos 2 caracteres\")\n    .trim(),\n  description:",
+          "replace": "name: z\n    .string()\n    .min(99, \"name debe tener al menos 2 caracteres\")\n    .trim(),\n  description:"
         },
         {
           "file": "src/services/bookings.service.js",

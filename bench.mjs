@@ -88,16 +88,21 @@ function applyMutations(cwd, mutations) {
   for (const m of mutations) {
     const p = path.join(cwd, m.file);
     if (!fs.existsSync(p)) { problems.push(`no existe ${m.file}`); continue; }
-    const txt = fs.readFileSync(p, "utf8");
-    const n = txt.split(m.find).length - 1;
-    if (n !== 1) { problems.push(`${m.file}: "${m.find.slice(0, 40)}" aparece ${n} veces (debe ser 1)`); continue; }
-    fs.writeFileSync(p, txt.replace(m.find, () => m.replace));
+    // Leemos el archivo y normalizamos los saltos de línea (CRLF de Windows a LF)
+    let txt = fs.readFileSync(p, "utf8").replace(/\r\n/g, "\n");
+    // Normalizamos el texto de búsqueda también
+    const findTxt = m.find.replace(/\r\n/g, "\n");
+    const replaceTxt = m.replace.replace(/\r\n/g, "\n");
+    
+    const n = txt.split(findTxt).length - 1;
+    if (n !== 1) { problems.push(`${m.file}: "${findTxt.slice(0, 40)}" aparece ${n} veces (debe ser 1)`); continue; }
+    
+    txt = txt.replace(findTxt, () => replaceTxt);
+    // Al guardar, devolvemos los saltos de línea al formato Windows si es necesario
+    // (o lo dejamos en LF, que Git y Jest entienden perfecto)
+    fs.writeFileSync(p, txt);
   }
   return problems;
-}
-function commitAll(cwd, msg) {
-  git(cwd, "add", "-A", "--", ".", ":!node_modules");
-  return git(cwd, "-c", "user.name=bench", "-c", "user.email=bench@local", "commit", "-q", "--allow-empty", "-m", msg);
 }
 
 /* ---------------- archivos del proyecto ---------------- */
