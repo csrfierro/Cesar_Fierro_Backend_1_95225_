@@ -66,19 +66,17 @@
       "hiddenTest": "t3.hidden.test.js",
       "hiddenDest": "src/test/hidden/t3.hidden.test.js"
     },
-        "t4": {
+    "t4": {
       "type": "fix",
-      "prompt": "Hay un bug de lógica en el cálculo del total de una reserva. Cuando se agrega un servicio, el precio total no se está multiplicando por la cantidad (quantity) de ese servicio. Encontrá la causa raíz en los archivos del proyecto (no en los tests) y corregila. Al terminar, corré los tests y llamá a finish con tu explicación.",
+      "prompt": "Hay tests fallando. Encontrá la causa raíz en el código fuente (no en los tests), corregila con el cambio mínimo y confirmá corriendo los tests que pasan. No modifiques nada dentro de src/test. Al terminar llamá a finish diciendo qué archivo y línea estaban mal y por qué.",
       "protected": ["src/test", "jest.config.js", "package.json"],
       "mutations": [
         {
           "file": "src/services/bookings.service.js",
-          "find": "const total = booking.services.reduce((acc, item) => acc + (item.service?.price || 0), 0);",
-          "replace": "const total = booking.services.reduce((acc, item) => acc + (item.service?.price || 0), 0); // BUG: falta multiplicar por item.quantity"
+          "find": "item.quantity += 1;",
+          "replace": "item.quantity = 1;"
         }
-      ],
-      "hiddenTest": "t4.hidden.test.js",
-      "hiddenDest": "src/test/hidden/t4.hidden.test.js"
+      ]
     },
     "t5": {
       "type": "feature",
