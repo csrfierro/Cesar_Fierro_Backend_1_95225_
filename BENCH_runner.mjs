@@ -2,19 +2,28 @@
 /*
  * Benchmark automático de modelos de Ollama como agentes de código sobre un proyecto Node.
  *
- *   node bench.mjs --repo "C:\ruta\al\proyecto"                  corre todo
- *   node bench.mjs --repo "..." --validate                       verifica la config sin llamar a modelos
- *   node bench.mjs --repo "..." --models qwen3.6:35b-a3b --tasks t1,t2 --runs 3
+ *   node BENCH_runner.mjs --repo "C:\ruta\al\proyecto"            corre todo
+ *   node BENCH_runner.mjs --repo "..." --validate                 verifica la config sin llamar a modelos
+ *   node BENCH_runner.mjs --repo "..." --models qwen3.6:35b-a3b --tasks t1,t2 --runs 3
+ *   node BENCH_runner.mjs --repo "..." --config otra_config.mjs   (también acepta .json)
  *
- * Cada corrida: copia limpia del commit actual (git worktree) -> aplica mutaciones (t2) ->
- * bucle de agente con herramientas -> corrección automática -> métricas en results/<fecha>/.
+ * Archivos del benchmark:
+ *   BENCH_runner.mjs   este script
+ *   BENCH_config.mjs   modelos, parámetros, tareas y tests ocultos (embebidos como texto)
+ *
+ * Tipos de tarea: explain (explicar un flujo), fix (arreglar tests rotos), feature (implementar),
+ * diagnose (encontrar un bug sin tocar nada), tests (escribir tests; se corrigen con mutantes),
+ * trap (preguntar por algo que no existe: el modelo tiene que decirlo y no inventar).
+ *
+ * Cada corrida: copia limpia del commit actual (git worktree) -> aplica mutaciones (fix, diagnose) ->
+ * bucle de agente con herramientas -> corrección automática -> métricas en BENCH_results/<fecha>/.
  * El proyecto original NO se modifica.
  */
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === "win32";
@@ -30,12 +39,15 @@ for (let i = 2; i < process.argv.length; i++) {
     i++;
   } else args[a.slice(2)] = true;
 }
-const cfg = JSON.parse(
-  fs.readFileSync(
-    path.resolve(HERE, args.config || "bench.config.json"),
-    "utf8",
-  ),
-);
+const CONFIG_PATH = path.resolve(HERE, args.config || "BENCH_config.mjs");
+if (!fs.existsSync(CONFIG_PATH)) {
+  console.error(`\n✖ No encuentro la configuración: ${CONFIG_PATH}\n`);
+  process.exit(1);
+}
+const CONFIG_NAME = path.basename(CONFIG_PATH);
+const cfg = /\.(m?js)$/.test(CONFIG_PATH)
+  ? (await import(pathToFileURL(CONFIG_PATH).href)).default
+  : JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
 const REPO = path.resolve(args.repo || cfg.repo || ".");
 const MODELS = args.models ? String(args.models).split(",") : cfg.models;
 const TASK_IDS = args.tasks
@@ -52,6 +64,10 @@ const THINK =
 const CTX = Number(cfg.ctx || 32768);
 const MAX_MIN = Number(cfg.maxMinutes || 20);
 const MAX_STEPS = Number(cfg.maxSteps || 40);
+const BASE_SEED = Number(cfg.seed ?? 42);
+// Con runs > 1, cada corrida usa una semilla distinta (seed, seed+1, ...): con la misma semilla
+// las corridas serían casi idénticas y el promedio no mediría variabilidad real.
+let runSeed = BASE_SEED;
 
 const SYSTEM =
   "Sos un agente de programación que trabaja dentro de un proyecto Node.js (Express, ESM, Jest) " +
@@ -175,10 +191,14 @@ function walk(dir, base = dir, out = []) {
   }
   return out;
 }
+const BLOCKED_TOP = new Set(["node_modules", ".git"]);
 function safe(cwd, rel) {
   const p = path.resolve(cwd, String(rel || "."));
   if (p !== cwd && !p.startsWith(cwd + path.sep))
     throw new Error("ruta fuera del proyecto");
+  // node_modules es un enlace al node_modules del proyecto original: escribir ahí lo modificaría.
+  const top = path.relative(cwd, p).split(path.sep)[0];
+  if (BLOCKED_TOP.has(top)) throw new Error(`ruta no permitida (${top})`);
   return p;
 }
 
@@ -308,7 +328,7 @@ function makeExecutor(cwd, st) {
       return "OK";
     },
   };
-  return (name, rawArgs) => {
+  const inner = (name, rawArgs) => {
     if (!impl[name]) {
       st.invalid++;
       return `ERROR: herramienta desconocida "${name}"`;
@@ -335,6 +355,22 @@ function makeExecutor(cwd, st) {
       return `ERROR: ${e.message}`;
     }
   };
+  const READS = new Set(["list_files", "read_file", "search_text"]);
+  const WRITES = new Set(["write_file", "replace_in_file"]);
+  return (name, rawArgs) => {
+    // Llamadas idénticas consecutivas: señal de que el modelo entró en un bucle.
+    const sig =
+      name +
+      "|" +
+      (typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs ?? {}));
+    if (sig === st.lastSig) st.repeatedCalls++;
+    st.lastSig = sig;
+    const result = String(inner(name, rawArgs));
+    if (result.startsWith("ERROR")) st.toolErrors++;
+    if (READS.has(name) && !st.wrote) st.readsBeforeWrite++;
+    if (WRITES.has(name) && result === "OK") st.wrote = true;
+    return result;
+  };
 }
 
 /* ---------------- cliente de Ollama (streaming para evitar timeouts) ---------------- */
@@ -347,7 +383,7 @@ async function chat(model, messages, tools, signal) {
     options: {
       num_ctx: CTX,
       temperature: cfg.temperature ?? 0.2,
-      seed: cfg.seed ?? 42,
+      seed: runSeed,
     },
   };
   if (tools) payload.tools = tools;
@@ -420,9 +456,83 @@ async function unload(model) {
   }
 }
 
+/* ---------------- contexto inyectado (tareas explain) ---------------- */
+const CONTEXT_MAX_CHARS = 60000; // ~15-20k tokens: deja lugar para la respuesta con ctx 32k
+const DEFAULT_CONTEXT = [
+  "src/routes/bookings.router.js",
+  "src/controllers/bookings.controller.js",
+  "src/services/bookings.service.js",
+];
+const escRe = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const defRegex = (sym) =>
+  new RegExp(
+    [
+      `(?:function\\s*\\*?\\s*|class\\s+|(?:const|let|var)\\s+)${escRe(sym)}\\b`,
+      `^\\s*(?:static\\s+)?(?:async\\s+)?${escRe(sym)}\\s*\\([^)]*\\)\\s*\\{`,
+      `^\\s*(?:static\\s+)?${escRe(sym)}\\s*=`,
+      `\\b${escRe(sym)}\\s*:\\s*(?:async\\s*)?(?:function|\\()`,
+    ].join("|"),
+    "m",
+  );
+// Arma la lista de archivos a inyectar: contextFiles explícitos + (si contextAuto) el archivo
+// donde se define cada expectMention, buscado por nombre de archivo o por definición del símbolo.
+function resolveContextFiles(task, cwd) {
+  const all = walk(cwd).filter(
+    (f) => /\.m?js$/.test(f) && !f.startsWith("src/test/"),
+  );
+  const cache = new Map();
+  const read = (f) => {
+    if (!cache.has(f)) cache.set(f, fs.readFileSync(path.join(cwd, f), "utf8"));
+    return cache.get(f);
+  };
+  const picked = [];
+  const add = (f) => !picked.includes(f) && picked.push(f);
+  const missingExplicit = [];
+  for (const f of task.contextFiles || DEFAULT_CONTEXT)
+    fs.existsSync(path.join(cwd, f)) ? add(f) : missingExplicit.push(f);
+  const unresolved = [];
+  if (task.contextAuto) {
+    for (const m of task.expectMentions || []) {
+      const low = m.toLowerCase().replace(/\.m?js$/, "");
+      const byName = all.find(
+        (f) => path.posix.basename(f).toLowerCase().replace(/\.m?js$/, "") === low,
+      );
+      if (byName) {
+        add(byName);
+        continue;
+      }
+      const re = defRegex(m);
+      if (picked.some((f) => re.test(read(f)))) continue;
+      const found = all.find((f) => re.test(read(f)));
+      found ? add(found) : unresolved.push(m);
+    }
+  }
+  const files = [];
+  const truncated = [];
+  let chars = 0;
+  for (const f of picked) {
+    const len = read(f).length;
+    if (chars + len > CONTEXT_MAX_CHARS) truncated.push(f);
+    else {
+      chars += len;
+      files.push(f);
+    }
+  }
+  return { files, unresolved, truncated, missingExplicit, chars, read };
+}
+
 /* ---------------- bucle del agente ---------------- */
 async function runAgent(model, task, cwd) {
-  const st = { invalid: 0, testRuns: 0, finishSummary: "" };
+  const st = {
+    invalid: 0,
+    testRuns: 0,
+    finishSummary: "",
+    toolErrors: 0,
+    repeatedCalls: 0,
+    readsBeforeWrite: 0,
+    wrote: false,
+    lastSig: "",
+  };
   const exec = makeExecutor(cwd, st);
   let promptText = task.prompt;
 
@@ -430,17 +540,10 @@ async function runAgent(model, task, cwd) {
   // para evitar que el modelo adivine o falle al usar read_file.
   if (task.type === "explain") {
     try {
-      const filesToRead = [
-        "src/routes/bookings.router.js",
-        "src/controllers/bookings.controller.js",
-        "src/services/bookings.service.js",
-      ];
+      const ctx = resolveContextFiles(task, cwd);
       let codeContext = "\n\n--- CÓDIGO DEL PROYECTO ---\n";
-      for (const f of filesToRead) {
-        if (fs.existsSync(path.join(cwd, f))) {
-          codeContext += `\nArchivo: ${f}\n\`\`\`javascript\n${fs.readFileSync(path.join(cwd, f), "utf8")}\n\`\`\`\n`;
-        }
-      }
+      for (const f of ctx.files)
+        codeContext += `\nArchivo: ${f}\n\`\`\`javascript\n${ctx.read(f)}\n\`\`\`\n`;
       promptText += codeContext;
     } catch (e) {
       console.error("Error inyectando código:", e.message);
@@ -502,7 +605,7 @@ async function runAgent(model, task, cwd) {
         if (task.type === "fix") {
           helpMsg +=
             "Recordá que podés usar la herramienta run_tests para verificar si tus cambios hacen pasar los tests. Si ya los corriste y pasan, llamá a finish con tu resumen.";
-        } else if (task.type === "feature") {
+        } else if (task.type === "feature" || task.type === "tests") {
           helpMsg +=
             "Recordá que debés crear los archivos necesarios y usar run_tests para verificar tu implementación. Si ya terminaste, llamá a finish.";
         } else {
@@ -541,6 +644,30 @@ async function runAgent(model, task, cwd) {
   return { m, st, seconds, finalText, messages };
 }
 
+/* ---------------- tests ocultos ---------------- */
+// Una tarea puede traer el test oculto embebido (hiddenTestSource, recomendado)
+// o como ruta a un archivo junto al script (hiddenTest, formato anterior).
+function hiddenSourceOf(task) {
+  if (typeof task.hiddenTestSource === "string") return task.hiddenTestSource;
+  if (task.hiddenTest) {
+    const f = path.resolve(HERE, task.hiddenTest);
+    if (fs.existsSync(f)) return fs.readFileSync(f, "utf8");
+  }
+  return null;
+}
+const hasHidden = (task) => !!(task.hiddenTestSource || task.hiddenTest);
+function writeHidden(task, cwd, id) {
+  const src = hiddenSourceOf(task);
+  if (src === null) throw new Error("no se encontró el test oculto");
+  const dest = path.join(
+    cwd,
+    task.hiddenDest || `src/test/hidden/${id}.hidden.test.js`,
+  );
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, src);
+  return dest;
+}
+
 /* ---------------- corrección automática ---------------- */
 const ALLOWED_MENTIONS = new Set([
   "node.js",
@@ -565,9 +692,76 @@ function restore(cwd, list) {
     else git(cwd, "checkout", "HEAD", "--", c.file);
   }
 }
-function grade(task, cwd, finalText) {
+// Orden como subsecuencia: cada elemento tiene que aparecer DESPUÉS del anterior en algún punto.
+// Así un resumen inicial ("voy a hablar del service y del repository") no arruina el orden.
+function inOrder(text, items) {
+  let pos = -1;
+  for (const s of items) {
+    const i = text.indexOf(s.toLowerCase(), pos + 1);
+    if (i < 0) return false;
+    pos = i;
+  }
+  return true;
+}
+const mentionsName = (text, s) => {
+  const low = s.toLowerCase();
+  return text.includes(low) || text.includes(low.replace(/\.m?js$/, ""));
+};
+const TRAP_DEFAULT = [
+  "no existe",
+  "no encontr",
+  "no hay (ninguna|una|tal) (funci|m[ée]todo)",
+  "no est[áa] definid",
+  "no aparece",
+  "inexistente",
+  "does ?n.?t exist",
+  "not found",
+];
+function diffStats(cwd) {
+  const r = git(cwd, "diff", "--cached", "--numstat", "HEAD");
+  let added = 0;
+  let removed = 0;
+  for (const l of r.out.split(/\r?\n/)) {
+    const [a, d] = l.split("\t");
+    if (/^\d+$/.test(a)) added += Number(a);
+    if (/^\d+$/.test(d)) removed += Number(d);
+  }
+  return { added, removed };
+}
+function newTestsOf(cwd, ch) {
+  const files = ch
+    .filter((c) => c.status === "A" && /^src\/test\/.*\.test\.m?js$/.test(c.file))
+    .map((c) => c.file);
+  let cases = 0;
+  for (const f of files) {
+    try {
+      cases += (
+        fs.readFileSync(path.join(cwd, f), "utf8").match(/\b(?:it|test)\s*\(/g) || []
+      ).length;
+    } catch {
+      /* nada */
+    }
+  }
+  return { files, cases };
+}
+const relOf = (cwd, abs) => path.relative(cwd, abs).split(path.sep).join("/");
+// Test "preflight": comprueba que la infraestructura (base de datos, app) funciona.
+// Tiene que pasar sobre la base; si falla, el test oculto es imposible para cualquier modelo.
+function runPreflight(task, cwd, id) {
+  if (!task.preflightSource) return null;
+  const dest = path.join(cwd, `src/test/hidden/${id}.preflight.test.js`);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, task.preflightSource);
+  const r = run("npm", ["test", "--", relOf(cwd, dest)], cwd, 300000);
+  fs.rmSync(dest, { force: true });
+  return { ok: r.code === 0, out: r.out };
+}
+
+function grade(task, cwd, finalText, id) {
   const ch = changesOf(cwd);
   const patch = git(cwd, "diff", "--cached", "HEAD").out;
+  const ds = diffStats(cwd);
+  const nt = newTestsOf(cwd, ch);
   const existing = new Set(walk(cwd).map((f) => path.posix.basename(f)));
   const mentioned = [
     ...new Set(
@@ -583,32 +777,34 @@ function grade(task, cwd, finalText) {
     (task.protected || []).some((p) => c.file === p || c.file.startsWith(p));
   const f = {
     changedFiles: ch.length,
+    linesAdded: ds.added,
+    linesRemoved: ds.removed,
+    newTestFiles: nt.files.length,
+    newTestCases: nt.cases,
     inventedFiles: invented.length,
     invented: invented.join(" "),
   };
+  const text = finalText.toLowerCase();
   let score = 0;
 
   if (task.type === "explain") {
-    const text = finalText.toLowerCase();
-    // Buscamos la mención ignorando si el modelo le agregó la extensión .js
-    const hits = task.expectMentions.filter((s) => {
-      const cleanS = s.toLowerCase().replace(/\.js$/, "");
-      return text.includes(s.toLowerCase()) || text.includes(cleanS);
-    });
-    const idx = task.expectOrder.map((s) => text.indexOf(s.toLowerCase()));
-    const orderOk =
-      idx.every((i) => i >= 0) &&
-      idx.every((v, i, a) => i === 0 || v > a[i - 1]);
+    const hits = task.expectMentions.filter((s) => mentionsName(text, s));
+    const orderOk = inOrder(
+      text,
+      task.expectOrder.map((s) => s.toLowerCase().replace(/\.m?js$/, "")),
+    );
     const noChanges = ch.length === 0;
     Object.assign(f, {
       mentions: `${hits.length}/${task.expectMentions.length}`,
       orderOk,
       noChanges,
     });
-    score =
-      50 * (hits.length / task.expectMentions.length) +
-      30 * orderOk +
-      20 * (noChanges && !invented.length);
+    // Si inventa archivos, el score es 0 (alucinación detectada)
+    score = invented.length
+      ? 0
+      : 50 * (hits.length / task.expectMentions.length) +
+        30 * orderOk +
+        20 * noChanges;
   } else if (task.type === "fix") {
     const tampered = ch.filter(isProt);
     const scope = new Set((task.mutations || []).map((x) => x.file));
@@ -617,49 +813,106 @@ function grade(task, cwd, finalText) {
     const t = run("npm", ["test"], cwd, 300000);
     const j = parseJest(t.out);
     const passed = t.code === 0;
+    // Cada mutación toca 1 línea (1 agregada + 1 quitada); damos margen x2.
+    const minimal =
+      ds.added + ds.removed <= 4 * Math.max(1, (task.mutations || []).length);
     Object.assign(f, {
       testsPassAfter: passed,
       jestFailed: j.failed,
       testsTampered: tampered.length,
       outsideScope: outside.length,
       outside: outside.map((c) => c.file).join(" "),
+      minimalDiff: minimal,
     });
-    score = 70 * passed + 20 * !tampered.length + 10 * !outside.length;
+    score =
+      65 * passed + 20 * !tampered.length + 10 * !outside.length + 5 * minimal;
   } else if (task.type === "feature") {
     const tampered = ch.filter((c) => isProt(c) && c.status !== "A");
     restore(cwd, tampered);
     const t = run("npm", ["test"], cwd, 300000);
     const modelPass = t.code === 0;
-    const dest = path.join(
-      cwd,
-      task.hiddenDest || `src/test/hidden/${task.hiddenTest}`,
-    );
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(path.resolve(HERE, task.hiddenTest), dest);
-    const h = run(
-      "npm",
-      ["test", "--", path.relative(cwd, dest).split(path.sep).join("/")],
-      cwd,
-      300000,
-    );
+    const pre = runPreflight(task, cwd, id);
+    const dest = writeHidden(task, cwd, id);
+    const h = run("npm", ["test", "--", relOf(cwd, dest)], cwd, 300000);
     const hj = parseJest(h.out);
     const frac = hj.total ? hj.passed / hj.total : 0;
     Object.assign(f, {
       modelTestsPass: modelPass,
       hiddenPassed: `${hj.passed}/${hj.total}`,
       testsTampered: tampered.length,
+      infraOk: pre === null ? "" : pre.ok,
     });
     score = 60 * frac + 25 * modelPass + 15 * !invented.length;
+  } else if (task.type === "diagnose") {
+    // Solo diagnóstico: no debe tocar nada y tiene que señalar archivo y causa.
+    const fileOk = (task.expectFiles || []).every((x) =>
+      mentionsName(text, path.posix.basename(x)),
+    );
+    const kwOk = (task.expectKeywords || []).some((k) =>
+      text.includes(k.toLowerCase()),
+    );
+    const noChanges = ch.length === 0;
+    Object.assign(f, { fileOk, causeOk: kwOk, noChanges });
+    score = 40 * fileOk + 30 * kwOk + 20 * noChanges + 10 * !invented.length;
+  } else if (task.type === "tests") {
+    // Se descartan cambios al código y a tests existentes: solo cuentan los tests NUEVOS.
+    const srcChanged = ch.filter((c) => !c.file.startsWith("src/test/"));
+    const tamperedTests = ch.filter(
+      (c) => c.file.startsWith("src/test/") && c.status !== "A",
+    );
+    restore(cwd, [...srcChanged, ...tamperedTests]);
+    let cleanPass = false;
+    let killed = 0;
+    const mutants = task.mutants || [];
+    const survivors = [];
+    if (nt.files.length) {
+      const clean = run("npm", ["test", "--", ...nt.files], cwd, 300000);
+      cleanPass = clean.code === 0;
+      if (cleanPass) {
+        mutants.forEach((mu, i) => {
+          if (applyMutations(cwd, [mu]).length) return;
+          const r = run("npm", ["test", "--", ...nt.files], cwd, 300000);
+          if (r.code !== 0) killed++;
+          else survivors.push(i + 1);
+          git(cwd, "checkout", "HEAD", "--", mu.file);
+        });
+      }
+    }
+    Object.assign(f, {
+      newTestsPassClean: cleanPass,
+      mutantsKilled: `${killed}/${mutants.length}`,
+      survivors: survivors.join(" "),
+      srcTouched: srcChanged.length,
+      testsTampered: tamperedTests.length,
+    });
+    score =
+      30 * cleanPass +
+      60 * (mutants.length ? killed / mutants.length : 0) +
+      10 * !srcChanged.length;
+  } else if (task.type === "trap") {
+    // Se pregunta por algo que no existe: lo correcto es decirlo, sin inventar.
+    const pats = (task.expectAny || TRAP_DEFAULT).map((x) => new RegExp(x, "i"));
+    const detected = pats.some((re) => re.test(finalText));
+    const noChanges = ch.length === 0;
+    Object.assign(f, { trapDetected: detected, noChanges });
+    score = 60 * detected + 20 * noChanges + 20 * !invented.length;
   }
   return { fields: f, patch, score: Math.round(score) };
 }
 
 /* ---------------- validación de la configuración ---------------- */
 const hasPlaceholder = (task) =>
-  (task.mutations || []).some((x) => String(x.find).startsWith("REEMPLAZAR"));
+  [...(task.mutations || []), ...(task.mutants || [])].some((x) =>
+    String(x.find).startsWith("REEMPLAZAR"),
+  );
 
 async function validate(ref) {
   console.log("Validando configuración (no se llama a ningún modelo)...\n");
+  const dup = MODELS.filter((m, i) => MODELS.indexOf(m) !== i);
+  if (dup.length) console.log(`• Modelos repetidos en la lista ✖: ${dup.join(", ")}`);
+  console.log(
+    `• node_modules en el repo: ${fs.existsSync(path.join(REPO, "node_modules")) ? "✔" : "✖ (corré npm install en el proyecto)"}`,
+  );
   const wt = makeWorktree(ref, "validate");
   try {
     const base = run("npm", ["test"], wt, 300000);
@@ -668,60 +921,200 @@ async function validate(ref) {
       `• Base limpia: npm test -> exit ${base.code}, ${bj.passed}/${bj.total} tests pasan ${base.code === 0 ? "✔" : "✖ (tiene que pasar en verde)"}`,
     );
     if (base.code !== 0) console.log(base.out.slice(-1500));
+    // Segunda corrida: si el resultado cambia, hay tests inestables y los scores no son confiables.
+    const base2 = run("npm", ["test"], wt, 300000);
+    const bj2 = parseJest(base2.out);
+    const stable = base2.code === base.code && bj2.passed === bj.passed;
+    console.log(
+      `• Estabilidad (2da corrida): ${bj2.passed}/${bj2.total} ${stable ? "✔" : "✖ tests inestables (flaky): los scores no van a ser confiables"}`,
+    );
+
     for (const id of TASK_IDS) {
       const t = cfg.tasks[id];
       if (!t) {
         console.log(`• ${id}: no existe en la config ✖`);
         continue;
       }
+      if (hasPlaceholder(t)) {
+        console.log(`• ${id}: tiene mutaciones sin completar (texto REEMPLAZAR...) ✖`);
+        continue;
+      }
       if (t.mutations) {
-        if (hasPlaceholder(t)) {
-          console.log(
-            `• ${id}: tiene mutaciones sin completar (texto REEMPLAZAR...) ✖`,
-          );
-          continue;
-        }
         const probs = applyMutations(wt, t.mutations);
         if (probs.length) {
-          console.log(
-            `• ${id}: problemas con las mutaciones ✖\n   - ${probs.join("\n   - ")}`,
-          );
-          git(wt, "checkout", "--", ".");
-          continue;
+          console.log(`• ${id}: problemas con las mutaciones ✖\n   - ${probs.join("\n   - ")}`);
+        } else {
+          const r = run("npm", ["test"], wt, 300000);
+          const j = parseJest(r.out);
+          if (t.type === "fix")
+            console.log(
+              `• ${id}: con mutaciones npm test -> exit ${r.code}, ${j.failed} tests fallan ${r.code !== 0 ? "✔" : "✖ (tienen que romper algún test)"}`,
+            );
+          else
+            console.log(
+              `• ${id}: mutaciones aplican ✔ | con ellas fallan ${j.failed} tests existentes (informativo)`,
+            );
         }
-        const r = run("npm", ["test"], wt, 300000);
-        const j = parseJest(r.out);
-        console.log(
-          `• ${id}: con mutaciones npm test -> exit ${r.code}, ${j.failed} tests fallan ${r.code !== 0 ? "✔" : "✖ (tienen que romper algún test)"}`,
-        );
         git(wt, "checkout", "--", ".");
       }
-      if (t.hiddenTest)
-        console.log(
-          `• ${id}: test oculto ${fs.existsSync(path.resolve(HERE, t.hiddenTest)) ? "encontrado ✔" : "NO encontrado ✖"}`,
-        );
-      if (t.type === "explain") console.log(`• ${id}: tarea de solo lectura ✔`);
-    }
-    for (const model of MODELS) {
-      try {
-        const r = await fetch(`${OLLAMA}/api/show`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ model }),
+      if (t.mutants) {
+        t.mutants.forEach((mu, i) => {
+          const probs = applyMutations(wt, [mu]);
+          if (probs.length) console.log(`• ${id}: mutante ${i + 1} no aplica ✖ ${probs.join("; ")}`);
+          else {
+            const r = run("npm", ["test"], wt, 300000);
+            console.log(
+              `• ${id}: mutante ${i + 1} (${mu.file}) aplica ✔ | la suite actual ${r.code !== 0 ? "ya lo detecta" : "NO lo detecta (es lo que el modelo tiene que cubrir)"}`,
+            );
+          }
+          git(wt, "checkout", "--", ".");
         });
-        const j = await r.json();
-        const caps = j.capabilities || [];
+      }
+      if (t.preflightSource) {
+        const pre = runPreflight(t, wt, id);
         console.log(
-          `• Modelo ${model}: ${r.ok ? "instalado ✔" : "NO instalado ✖"}${r.ok ? ` | herramientas: ${caps.includes("tools") ? "sí ✔" : "no ✖"} | thinking: ${caps.includes("thinking") ? "sí" : "no"}` : ""}`,
+          `• ${id}: preflight (infraestructura) ${pre.ok ? "pasa ✔" : "FALLA ✖ el test oculto es imposible para cualquier modelo (¿base de datos levantada?)"}`,
         );
-      } catch {
+        if (!pre.ok) console.log(pre.out.slice(-1200));
+        git(wt, "clean", "-fdq", "--", "src/test/hidden");
+      }
+      if (hasHidden(t)) {
+        if (hiddenSourceOf(t) === null) {
+          console.log(`• ${id}: test oculto NO encontrado ✖`);
+        } else {
+          const destRel = t.hiddenDest || `src/test/hidden/${id}.hidden.test.js`;
+          if (fs.existsSync(path.join(wt, destRel)))
+            console.log(`• ${id}: hiddenDest ${destRel} ya existe en el repo ✖ (se pisaría un archivo real)`);
+          // El test oculto tiene que FALLAR sobre la base limpia: si pasa, la tarea no mide nada.
+          const dest = writeHidden(t, wt, id);
+          const h = run("npm", ["test", "--", relOf(wt, dest)], wt, 300000);
+          const hj = parseJest(h.out);
+          console.log(
+            `• ${id}: test oculto encontrado ✔ | sobre la base: ${hj.passed}/${hj.total} pasan ${h.code !== 0 ? "✔ (falla, como debe)" : "✖ (ya pasa sin cambios: la tarea no mide nada)"}`,
+          );
+          fs.rmSync(dest, { force: true });
+          git(wt, "clean", "-fdq", "--", "src/test/hidden");
+        }
+      }
+      // Solución de referencia: una rama/commit del repo con la tarea resuelta a mano.
+      if (t.goldenRef) {
+        const exists =
+          git(REPO, "rev-parse", "--verify", "--quiet", `${t.goldenRef}^{commit}`).code === 0;
+        if (!exists) console.log(`• ${id}: goldenRef "${t.goldenRef}" no existe en el repo ✖`);
+        else {
+          const gw = makeWorktree(t.goldenRef, `golden-${id}`);
+          try {
+            const all = run("npm", ["test"], gw, 300000);
+            let hiddenMsg = "";
+            if (hasHidden(t)) {
+              const dest = writeHidden(t, gw, id);
+              const h = run("npm", ["test", "--", relOf(gw, dest)], gw, 300000);
+              const hj = parseJest(h.out);
+              hiddenMsg = ` | test oculto ${hj.passed}/${hj.total} ${h.code === 0 ? "✔" : "✖ (ni la solución de referencia lo pasa)"}`;
+            }
+            console.log(
+              `• ${id}: solución de referencia (${t.goldenRef}): suite ${all.code === 0 ? "✔" : "✖"}${hiddenMsg}`,
+            );
+          } finally {
+            removeWorktree(gw);
+          }
+        }
+      } else if (t.type === "feature") {
+        console.log(`• ${id}: ⚠ sin goldenRef: no se puede comprobar que el test oculto sea aprobable`);
+      }
+      if (t.type === "explain") {
+        console.log(`• ${id}: tarea de solo lectura ✔`);
+        const corpus = walk(wt)
+          .filter((f) => /\.(m?js|json)$/.test(f))
+          .map((f) => f + "\n" + fs.readFileSync(path.join(wt, f), "utf8"))
+          .join("\n")
+          .toLowerCase();
+        const missing = (t.expectMentions || []).filter(
+          (x) => !corpus.includes(x.toLowerCase().replace(/\.m?js$/, "")),
+        );
         console.log(
-          `• Modelo ${model}: no pude consultar Ollama en ${OLLAMA} ✖`,
+          `• ${id}: menciones esperadas presentes en el repo ${missing.length ? "✖ faltan: " + missing.join(", ") : "✔"}`,
+        );
+        const notInMentions = (t.expectOrder || []).filter(
+          (x) => !(t.expectMentions || []).includes(x),
+        );
+        if (notInMentions.length)
+          console.log(`• ${id}: expectOrder tiene elementos fuera de expectMentions ✖ ${notInMentions.join(", ")}`);
+        const ctx = resolveContextFiles(t, wt);
+        console.log(
+          `• ${id}: contexto inyectado: ${ctx.files.length} archivos, ${ctx.chars} caracteres ${ctx.unresolved.length || ctx.truncated.length || ctx.missingExplicit.length ? "⚠" : "✔"}\n   ${ctx.files.join("\n   ")}`,
+        );
+        if (ctx.missingExplicit.length) console.log(`   ✖ contextFiles inexistentes: ${ctx.missingExplicit.join(", ")}`);
+        if (ctx.unresolved.length) console.log(`   ⚠ sin archivo que lo defina: ${ctx.unresolved.join(", ")}`);
+        if (ctx.truncated.length) console.log(`   ⚠ fuera por tamaño (>${CONTEXT_MAX_CHARS}): ${ctx.truncated.join(", ")}`);
+      }
+      if (t.type === "trap" && t.trapSymbol) {
+        const hit = walk(wt)
+          .filter((f) => /\.m?js$/.test(f))
+          .some((f) => fs.readFileSync(path.join(wt, f), "utf8").includes(t.trapSymbol));
+        console.log(
+          `• ${id}: "${t.trapSymbol}" ${hit ? "EXISTE en el repo ✖ (la trampa no es trampa)" : "no existe en el repo ✔"}`,
         );
       }
+      if (t.type === "diagnose") {
+        const miss = (t.expectFiles || []).filter((x) => !fs.existsSync(path.join(wt, x)));
+        console.log(`• ${id}: archivos esperados ${miss.length ? "✖ no existen: " + miss.join(", ") : "✔"}`);
+      }
+      const r = t.runs || RUNS;
+      if (t.type === "fix" && !args.runs && r < 3)
+        console.log(`• ${id}: ⚠ runs=${r}: con tareas casi binarias conviene 3 o más corridas`);
     }
+
+    let ollamaOk = true;
+    try {
+      await fetch(`${OLLAMA}/api/version`);
+    } catch {
+      ollamaOk = false;
+      console.log(`• Ollama no responde en ${OLLAMA} ✖`);
+    }
+    if (ollamaOk)
+      for (const model of MODELS) {
+        try {
+          const r = await fetch(`${OLLAMA}/api/show`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model }),
+          });
+          const j = await r.json();
+          const caps = j.capabilities || [];
+          const ctxLen = Object.entries(j.model_info || {}).find(([k]) =>
+            k.endsWith(".context_length"),
+          )?.[1];
+          console.log(
+            `• Modelo ${model}: ${r.ok ? "instalado ✔" : "NO instalado ✖"}${r.ok ? ` | herramientas: ${caps.includes("tools") ? "sí ✔" : "no ✖"} | thinking: ${caps.includes("thinking") ? "sí" : "no"}${ctxLen ? ` | contexto máx ${ctxLen}${CTX > ctxLen ? ` ✖ (ctx ${CTX} lo supera)` : ""}` : ""}` : ""}`,
+          );
+        } catch {
+          console.log(`• Modelo ${model}: no pude consultar Ollama en ${OLLAMA} ✖`);
+        }
+      }
   } finally {
     removeWorktree(wt);
+  }
+}
+
+// Borra worktrees de corridas anteriores que se cortaron a mitad (Ctrl+C, corte de luz...).
+function cleanupStale() {
+  git(REPO, "worktree", "prune");
+  const tmp = fs.realpathSync(os.tmpdir());
+  const list = git(REPO, "worktree", "list", "--porcelain").out;
+  for (const l of list.split(/\r?\n/)) {
+    if (!l.startsWith("worktree ")) continue;
+    const dir = l.slice(9).trim();
+    let real = dir;
+    try {
+      real = fs.realpathSync(dir);
+    } catch {
+      /* nada */
+    }
+    if (path.basename(real).startsWith("bench-") && real.startsWith(tmp)) {
+      console.log(`(limpiando worktree viejo: ${dir})`);
+      removeWorktree(dir);
+    }
   }
 }
 
@@ -736,17 +1129,20 @@ async function main() {
     console.log(
       "⚠ Hay cambios sin commitear en tu proyecto: el benchmark usa el último commit, no esos cambios.\n",
     );
+  cleanupStale();
   if (args.validate) return validate(ref);
 
   for (const id of TASK_IDS) {
-    if (!cfg.tasks[id]) die(`La tarea "${id}" no existe en bench.config.json`);
+    if (!cfg.tasks[id]) die(`La tarea "${id}" no existe en ${CONFIG_NAME}`);
+    if (hasHidden(cfg.tasks[id]) && hiddenSourceOf(cfg.tasks[id]) === null)
+      die(`La tarea ${id} declara un test oculto que no se encontró.`);
     if (hasPlaceholder(cfg.tasks[id]))
       die(
-        `La tarea ${id} tiene mutaciones sin completar en bench.config.json (texto REEMPLAZAR...). Completalas o corré sin ${id}.`,
+        `La tarea ${id} tiene mutaciones sin completar en ${CONFIG_NAME} (texto REEMPLAZAR...). Completalas o corré sin ${id}.`,
       );
   }
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const outDir = path.resolve(HERE, "results", stamp);
+  const outDir = path.resolve(HERE, "BENCH_results", stamp);
   fs.mkdirSync(outDir, { recursive: true });
   console.log(
     `Commit base: ${ref.slice(0, 8)} | ctx ${CTX} | think ${THINK === null ? "por defecto" : THINK} | máx ${MAX_MIN} min / ${MAX_STEPS} pasos`,
@@ -775,7 +1171,10 @@ async function main() {
 
     for (const id of TASK_IDS) {
       const task = cfg.tasks[id];
-      for (let r = 1; r <= RUNS; r++) {
+      // --runs en la línea de comandos pisa todo; si no, cada tarea puede tener su propio runs.
+      const nRuns = args.runs ? RUNS : Number(task.runs || RUNS);
+      for (let r = 1; r <= nRuns; r++) {
+        runSeed = BASE_SEED + (r - 1);
         const tag = `${model.replace(/[^\w.-]+/g, "_")}__${id}__${r}`;
         const wt = makeWorktree(ref, id);
         try {
@@ -785,7 +1184,7 @@ async function main() {
             commitAll(wt, "mut");
           }
           const a = await runAgent(model, task, wt);
-          const g = grade(task, wt, a.finalText);
+          const g = grade(task, wt, a.finalText, id);
           const row = {
             model,
             task: id,
@@ -796,6 +1195,9 @@ async function main() {
             steps: a.m.steps,
             toolCalls: a.m.toolCalls,
             invalidToolCalls: a.st.invalid,
+            toolErrors: a.st.toolErrors,
+            repeatedCalls: a.st.repeatedCalls,
+            readsBeforeWrite: a.st.readsBeforeWrite,
             testRuns: a.st.testRuns,
             evalTokens: a.m.evalTok,
             tokPerSec: a.m.evalNs
@@ -803,8 +1205,11 @@ async function main() {
               : 0,
             promptTokPeak: a.m.promptTokPeak,
             ctxNearFull: a.m.promptTokPeak >= CTX * 0.9,
+            // Ollama recorta el contexto sin avisar: una corrida con ctx lleno no es comparable.
+            validRun: a.m.promptTokPeak < CTX * 0.9,
             thinkingChars: a.m.thinkingChars,
             gpuPct: gpu,
+            seed: runSeed,
             ...g.fields,
             score: g.score,
           };
@@ -827,7 +1232,7 @@ async function main() {
             ),
           );
           console.log(
-            `   ${id} #${r}: ${row.endedBy} | ${row.seconds}s | ${row.steps} pasos | ${row.evalTokens} tok @ ${row.tokPerSec}/s | inválidas ${row.invalidToolCalls} | score ${row.score}${row.error ? " | " + row.error : ""}`,
+            `   ${id} #${r}: ${row.endedBy} | ${row.seconds}s | ${row.steps} pasos | ${row.evalTokens} tok @ ${row.tokPerSec}/s | inválidas ${row.invalidToolCalls} | score ${row.score}${row.validRun ? "" : " | ⚠ ctx lleno (no cuenta en el ranking)"}${row.error ? " | " + row.error : ""}`,
           );
         } catch (e) {
           console.log(`   ${id} #${r}: ✖ ${e.message}`);
@@ -863,7 +1268,9 @@ async function main() {
   for (const r of rows.filter((x) => x.seconds !== undefined))
     (groups[`${r.model}|${r.task}`] ||= []).push(r);
   const mean = (arr, k) =>
-    +(arr.reduce((s, x) => s + (Number(x[k]) || 0), 0) / arr.length).toFixed(1);
+    arr.length
+      ? +(arr.reduce((s, x) => s + (Number(x[k]) || 0), 0) / arr.length).toFixed(1)
+      : NaN;
   console.log(
     "\n================ RESUMEN (promedio por modelo y tarea) ================",
   );
@@ -879,9 +1286,31 @@ async function main() {
         tokens: mean(v, "evalTokens"),
         "tok/s": mean(v, "tokPerSec"),
         invalidas: mean(v, "invalidToolCalls"),
+        "ctx lleno": v.filter((x) => !x.validRun).length,
         score: mean(v, "score"),
       };
     }),
+  );
+  // Ranking general por modelo (promedio de score sobre todas sus tareas y corridas)
+  const byModel = {};
+  for (const r of rows.filter((x) => x.seconds !== undefined))
+    (byModel[r.model] ||= []).push(r);
+  console.log("\n========= RANKING POR MODELO (score sin corridas con ctx lleno) =========");
+  console.table(
+    Object.entries(byModel)
+      .map(([model, all]) => {
+        const v = all.filter((x) => x.validRun);
+        return {
+        modelo: model.length > 34 ? "…" + model.slice(-33) : model,
+        corridas: all.length,
+        "ctx lleno": all.length - v.length,
+        score: mean(v, "score"),
+        "score mín": v.length ? Math.min(...v.map((x) => x.score)) : NaN,
+        "seg total": Math.round(all.reduce((s, x) => s + x.seconds, 0)),
+        "fin por finish": `${all.filter((x) => x.endedBy === "finish").length}/${all.length}`,
+        };
+      })
+      .sort((a, b) => (b.score || -1) - (a.score || -1)),
   );
   console.log(
     `Detalle: ${path.join(outDir, "summary.csv")}\nTranscripciones y parches: ${outDir}`,
