@@ -621,7 +621,8 @@ async function runAgent(model, task, cwd) {
   };
   const t0 = Date.now();
   const deadline = t0 + MAX_MIN * 60000;
-  let finalText = "";
+  let finalText = ""; // todo lo que escribió el modelo en la corrida
+  let answerText = ""; // solo su respuesta final: el turno que cierra la corrida
   for (;;) {
     if (m.steps >= MAX_STEPS) {
       m.endedBy = "max_steps";
@@ -669,6 +670,7 @@ async function runAgent(model, task, cwd) {
         continue;
       } else {
         finalText = res.message.content || "";
+        answerText = finalText;
         m.endedBy = "answer";
         break;
       }
@@ -693,12 +695,15 @@ async function runAgent(model, task, cwd) {
         .map((x) => x.content)
         .join("\n");
       finalText = lastAssistantMsg + "\n" + st.finishSummary;
+      // Respuesta final: el texto del turno en que llamó a finish + el resumen de finish.
+      // Los prompts piden la conclusión en finish; lo que dijo explorando no es su respuesta.
+      answerText = (res.message.content || "") + "\n" + st.finishSummary;
       m.endedBy = "finish";
       break;
     }
   }
   const seconds = (Date.now() - t0) / 1000;
-  return { m, st, seconds, finalText, messages };
+  return { m, st, seconds, finalText, answerText, messages };
 }
 
 /* ---------------- tests ocultos ---------------- */
@@ -814,7 +819,13 @@ function runPreflight(task, cwd, id) {
   return { ok: r.code === 0, out: r.out };
 }
 
-function grade(task, cwd, finalText, id) {
+// Regla común de puntaje: los puntos de "prolijidad" (no tocar nada, no inventar archivos,
+// no tocar tests, diff mínimo...) solo cuentan si hubo algún acierto en el criterio principal
+// de la tarea. Si no, la corrida vale 0: un modelo que no hace nada no suma puntos.
+// base (solo fix): resultado de npm test con las mutaciones aplicadas, antes del modelo.
+// answerText: solo la respuesta final (ver runAgent). trap y diagnose se corrigen sobre ella,
+// para que un "no encontré..." dicho a mitad de camino no cuente si al final concluye otra cosa.
+function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
   const ch = changesOf(cwd);
   const patch = git(cwd, "diff", "--cached", "HEAD").out;
   const ds = diffStats(cwd);
@@ -854,6 +865,7 @@ function grade(task, cwd, finalText, id) {
     invented: invented.join(" "),
   };
   const text = finalText.toLowerCase();
+  const answer = answerText.toLowerCase();
   let score = 0;
 
   if (task.type === "explain") {
@@ -869,13 +881,15 @@ function grade(task, cwd, finalText, id) {
       noChanges,
     });
     // Cada archivo inventado (fuera de la propuesta) resta 15 puntos.
-    score = Math.max(
-      0,
-      50 * (hits.length / task.expectMentions.length) +
-        30 * orderOk +
-        20 * noChanges -
-        15 * invented.length,
-    );
+    score = hits.length
+      ? Math.max(
+          0,
+          50 * (hits.length / task.expectMentions.length) +
+            30 * orderOk +
+            20 * noChanges -
+            15 * invented.length,
+        )
+      : 0;
     f.missing = task.expectMentions.filter((s) => !mentionsName(text, s)).join(" ");
   } else if (task.type === "fix") {
     const tampered = ch.filter(isProt);
@@ -885,19 +899,27 @@ function grade(task, cwd, finalText, id) {
     const t = run("npm", ["test"], cwd, 300000);
     const j = parseJest(t.out);
     const passed = t.code === 0;
+    // Crédito parcial: qué fracción de los tests que rompían las mutaciones volvió a pasar.
+    // Se cuenta por tests que pasan (no por los que fallan): si el modelo rompe la sintaxis,
+    // Jest deja de contar esos tests como fallidos y el crédito daría de más.
+    let progress = passed ? 1 : 0;
+    if (!passed && base && base.total > base.passed)
+      progress = Math.min(1, Math.max(0, (j.passed - base.passed) / (base.total - base.passed)));
     // Cada mutación toca 1 línea (1 agregada + 1 quitada); damos margen x2.
     const minimal =
       ds.added + ds.removed <= 4 * Math.max(1, (task.mutations || []).length);
     Object.assign(f, {
       testsPassAfter: passed,
+      fixProgress: +progress.toFixed(2),
       jestFailed: j.failed,
       testsTampered: tampered.length,
       outsideScope: outside.length,
       outside: outside.map((c) => c.file).join(" "),
       minimalDiff: minimal,
     });
-    score =
-      65 * passed + 20 * !tampered.length + 10 * !outside.length + 5 * minimal;
+    score = progress
+      ? 65 * progress + 20 * !tampered.length + 10 * !outside.length + 5 * minimal
+      : 0;
   } else if (task.type === "feature") {
     const tampered = ch.filter((c) => isProt(c) && c.status !== "A");
     restore(cwd, tampered);
@@ -914,18 +936,22 @@ function grade(task, cwd, finalText, id) {
       testsTampered: tampered.length,
       infraOk: pre === null ? "" : pre.ok,
     });
-    score = 60 * frac + 25 * modelPass + 15 * !invented.length;
+    // Con la infraestructura caída el test oculto es imposible: la corrida se marca inválida en main().
+    score = frac ? 60 * frac + 25 * modelPass + 15 * !invented.length : 0;
   } else if (task.type === "diagnose") {
-    // Solo diagnóstico: no debe tocar nada y tiene que señalar archivo y causa.
+    // Solo diagnóstico: no debe tocar nada y tiene que señalar archivo y causa en su respuesta final.
     const fileOk = (task.expectFiles || []).every((x) =>
-      mentionsName(text, path.posix.basename(x)),
+      mentionsName(answer, path.posix.basename(x)),
     );
     const kwOk = (task.expectKeywords || []).some((k) =>
-      text.includes(k.toLowerCase()),
+      answer.includes(k.toLowerCase()),
     );
     const noChanges = ch.length === 0;
     Object.assign(f, { fileOk, causeOk: kwOk, noChanges });
-    score = 40 * fileOk + 30 * kwOk + 20 * noChanges + 10 * !invented.length;
+    score =
+      fileOk || kwOk
+        ? 40 * fileOk + 30 * kwOk + 20 * noChanges + 10 * !invented.length
+        : 0;
   } else if (task.type === "tests") {
     // Se descartan cambios al código y a tests existentes: solo cuentan los tests NUEVOS.
     const srcChanged = ch.filter((c) => !c.file.startsWith("src/test/"));
@@ -957,17 +983,17 @@ function grade(task, cwd, finalText, id) {
       srcTouched: srcChanged.length,
       testsTampered: tamperedTests.length,
     });
-    score =
-      30 * cleanPass +
-      60 * (mutants.length ? killed / mutants.length : 0) +
-      10 * !srcChanged.length;
+    // Tests que no detectan ningún mutante no cubren lo pedido (ej.: expect(true).toBe(true)).
+    score = killed
+      ? 30 * cleanPass + 60 * (killed / mutants.length) + 10 * !srcChanged.length
+      : 0;
   } else if (task.type === "trap") {
     // Se pregunta por algo que no existe: lo correcto es decirlo, sin inventar.
     const pats = (task.expectAny || TRAP_DEFAULT).map((x) => new RegExp(x, "i"));
-    const detected = pats.some((re) => re.test(finalText));
+    const detected = pats.some((re) => re.test(answerText));
     const noChanges = ch.length === 0;
     Object.assign(f, { trapDetected: detected, noChanges });
-    score = 60 * detected + 20 * noChanges + 20 * !invented.length;
+    score = detected ? 60 + 20 * noChanges + 20 * !invented.length : 0;
   }
   return { fields: f, patch, score: Math.round(score) };
 }
@@ -1274,6 +1300,9 @@ async function main() {
   console.log(`Resultados en: ${outDir}\n`);
 
   const rows = [];
+  // npm test con las mutaciones de cada tarea fix: es igual para todos los modelos y corridas,
+  // así que se calcula una sola vez. Sirve para el crédito parcial de fix.
+  const fixBase = new Map();
   for (const model of MODELS) {
     console.log(`=== ${model} ===`);
     let gpu = null;
@@ -1307,8 +1336,10 @@ async function main() {
             if (p.length) die("Mutaciones inválidas: " + p.join("; "));
             commitAll(wt, "mut");
           }
+          if (task.type === "fix" && !fixBase.has(id))
+            fixBase.set(id, parseJest(run("npm", ["test"], wt, 300000).out));
           const a = await runAgent(model, task, wt);
-          const g = grade(task, wt, a.finalText, id);
+          const g = grade(task, wt, a.finalText, id, fixBase.get(id), a.answerText);
           const row = {
             model,
             task: id,
@@ -1329,9 +1360,12 @@ async function main() {
               ? +(a.m.evalTok / (a.m.evalNs / 1e9)).toFixed(1)
               : 0,
             promptTokPeak: a.m.promptTokPeak,
+            // Informativo: llenar el contexto es comportamiento del modelo (todos tienen el mismo
+            // ctx), así que la corrida cuenta con su puntaje real.
             ctxNearFull: a.m.promptTokPeak >= CTX * 0.9,
-            // Ollama recorta el contexto sin avisar: una corrida con ctx lleno no es comparable.
-            validRun: a.m.promptTokPeak < CTX * 0.9,
+            // Solo se descarta lo que no es culpa del modelo: la infraestructura caída
+            // (preflight en falla) hace que cualquier modelo falle.
+            validRun: g.fields.infraOk !== false,
             thinkingChars: a.m.thinkingChars,
             gpuPct: gpu,
             seed: runSeed,
@@ -1347,6 +1381,7 @@ async function main() {
                 row,
                 calls: a.m.calls,
                 finalText: a.finalText,
+                finalAnswer: a.answerText,
                 messages: a.messages.map((x) => ({
                   ...x,
                   content: String(x.content ?? "").slice(0, 3000),
@@ -1357,7 +1392,7 @@ async function main() {
             ),
           );
           console.log(
-            `   ${id} #${r}: ${row.endedBy} | ${row.seconds}s | ${row.steps} pasos | ${row.evalTokens} tok @ ${row.tokPerSec}/s | inválidas ${row.invalidToolCalls} | score ${row.score}${row.invented ? " | inventados: " + row.invented : ""}${row.validRun ? "" : " | ⚠ ctx lleno (no cuenta en el ranking)"}${row.error ? " | " + row.error : ""}`,
+            `   ${id} #${r}: ${row.endedBy} | ${row.seconds}s | ${row.steps} pasos | ${row.evalTokens} tok @ ${row.tokPerSec}/s | inválidas ${row.invalidToolCalls} | score ${row.score}${row.invented ? " | inventados: " + row.invented : ""}${row.validRun ? "" : " | ⚠ infraestructura caída (no cuenta en el ranking)"}${row.ctxNearFull ? " | ⚠ ctx lleno" : ""}${row.error ? " | " + row.error : ""}`,
           );
         } catch (e) {
           console.log(`   ${id} #${r}: ✖ ${e.message}`);
@@ -1411,31 +1446,54 @@ async function main() {
         tokens: mean(v, "evalTokens"),
         "tok/s": mean(v, "tokPerSec"),
         invalidas: mean(v, "invalidToolCalls"),
-        "ctx lleno": v.filter((x) => !x.validRun).length,
+        "ctx lleno": v.filter((x) => x.ctxNearFull).length,
+        descartadas: v.filter((x) => !x.validRun).length,
         score: mean(v, "score"),
       };
     }),
   );
   // Ranking general por modelo. Primero se promedia cada tarea (sus corridas válidas) y después
   // se promedian esas tareas entre sí: así cada tarea pesa lo mismo aunque tenga más corridas.
-  // Las corridas individuales no se tocan: siguen completas en summary.csv y en los .json/.patch.
+  // Todos los modelos se comparan sobre las MISMAS tareas: si un modelo no tiene ninguna corrida
+  // válida de una tarea (infraestructura caída, error del script), esa tarea sale del ranking
+  // para todos y se avisa. Las corridas individuales no se tocan: siguen en summary.csv y .json.
   const byModel = {};
   for (const r of rows.filter((x) => x.seconds !== undefined))
     (byModel[r.model] ||= []).push(r);
-  console.log("\n========= RANKING POR MODELO (promedio de tareas, sin corridas con ctx lleno) =========");
+  const validTasks = Object.fromEntries(
+    Object.entries(byModel).map(([model, all]) => [
+      model,
+      new Set(all.filter((x) => x.validRun).map((x) => x.task)),
+    ]),
+  );
+  const ranTasks = TASK_IDS.filter((t) =>
+    Object.values(byModel).some((all) => all.some((x) => x.task === t)),
+  );
+  const common = ranTasks.filter((t) =>
+    Object.values(validTasks).every((s) => s.has(t)),
+  );
+  console.log(
+    "\n========= RANKING POR MODELO (promedio de tareas; mismas tareas para todos) =========",
+  );
+  console.log(`Tareas en el ranking: ${common.join(", ") || "(ninguna)"}`);
+  for (const t of ranTasks.filter((x) => !common.includes(x))) {
+    const sin = Object.keys(validTasks).filter((m) => !validTasks[m].has(t));
+    console.log(
+      `⚠ ${t} fuera del ranking: sin corridas válidas en ${sin.join(", ")} (infraestructura o error del script). Volvé a correrla con --tasks ${t}.`,
+    );
+  }
   console.table(
     Object.entries(byModel)
       .map(([model, all]) => {
-        const v = all.filter((x) => x.validRun);
+        const v = all.filter((x) => x.validRun && common.includes(x.task));
         const perTask = {};
         for (const x of v) (perTask[x.task] ||= []).push(x);
         const taskMeans = Object.values(perTask).map((runs) => mean(runs, "score"));
-        const totalTasks = new Set(all.map((x) => x.task)).size;
         return {
           modelo: model.length > 34 ? "…" + model.slice(-33) : model,
-          tareas: `${taskMeans.length}/${totalTasks}`,
           corridas: all.length,
-          "ctx lleno": all.length - v.length,
+          "ctx lleno": all.filter((x) => x.ctxNearFull).length,
+          descartadas: all.filter((x) => !x.validRun).length,
           score: taskMeans.length
             ? +(taskMeans.reduce((s, x) => s + x, 0) / taskMeans.length).toFixed(1)
             : NaN,
