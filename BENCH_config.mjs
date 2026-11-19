@@ -315,8 +315,17 @@ export default {
         "jest.config.js",
         "package.json"
       ],
+      // El test existente exigía la reserva exacta y chocaba con agregar totalPrice:
+      // se afloja antes de que arranque el modelo para que la tarea sea aprobable.
+      "mutations": [
+        {
+          "file": "src/test/services/bookings.service.test.js",
+          "find": "const result = await bookingsService.getBookingById('1');\n      expect(result).toEqual({ _id: '1' });",
+          "replace": "const result = await bookingsService.getBookingById('1');\n      expect(result).toMatchObject({ _id: '1' });"
+        }
+      ],
       "hiddenDest": "src/test/hidden/t5.hidden.test.js",
-      "goldenRef": null,
+      "goldenRef": "golden-t5",
       "hiddenTestSource": T5_HIDDEN
     },
 
@@ -330,7 +339,7 @@ export default {
         "package.json"
       ],
       "hiddenDest": "src/test/hidden/t6.hidden.test.js",
-      "goldenRef": null,
+      "goldenRef": "golden-t6",
       "hiddenTestSource": T6_HIDDEN,
       "preflightSource": T6_PREFLIGHT
     },
@@ -378,7 +387,7 @@ export default {
         "package.json"
       ],
       "hiddenDest": "src/test/hidden/t8.hidden.test.js",
-      "goldenRef": null,
+      "goldenRef": "golden-t8",
       "hiddenTestSource": T8_HIDDEN
     }
   }
