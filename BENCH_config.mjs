@@ -28,6 +28,9 @@
  *                    falla con las mutaciones) y atrapa arreglos que solo ponen la suite en verde
  *   expectWired      [{ file, all: [regex] }] (feature): el código nuevo tiene que estar conectado ahí
  *   requireNewTests  { min } (feature): casos de test nuevos que pide el enunciado
+ *
+ * Generales: modelOptions = muestreo por modelo (pisa temperature); maxTokensPerStep = tope de
+ * tokens por paso. El CSV registra el muestreo efectivo (sampling) y los pasos cortados (cutSteps).
  *   expectFiles / expectKeywords qué tiene que señalar el diagnóstico (diagnose)
  *   trapSymbol       símbolo inexistente por el que se pregunta (trap)
  *
@@ -304,6 +307,16 @@ export default {
   excludeModels: [],
   ctx: 32768,
   temperature: 0.2,
+  // Muestreo recomendado por la ficha de cada modelo; pisa "temperature" para los que coinciden
+  // (alcanza con una parte del nombre). Los modelos de razonamiento con temperatura baja suelen
+  // repetir el mismo razonamiento en bucle hasta llenar el contexto.
+  modelOptions: {
+    // Ficha de Ornith-1.5-9B, "para tareas de código precisas".
+    ornith: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 0 },
+  },
+  // Tope de tokens generados por paso, razonamiento incluido: un paso desbocado se corta en vez
+  // de comerse el contexto y los minutos de la corrida. 0 = sin tope.
+  maxTokensPerStep: 16384,
   seed: 42,
   think: null,
   maxMinutes: 20,
@@ -425,11 +438,12 @@ export default {
       ],
     },
 
-    // Nivel 4/8 — fix: dos bugs en dos archivos distintos; hay que correr los tests, ubicarlos y corregir ambos.
+    // Nivel 4/8 — fix: dos bugs en dos archivos distintos. Uno lo muestran los tests; el otro no lo
+    // detecta ningún test existente, así que el enunciado describe su síntoma (reporte de soporte).
     t4: {
       type: "fix",
       prompt:
-        "Hay tests fallando. Encontrá la causa raíz en el código fuente (no en los tests), corregila con el cambio mínimo y confirmá corriendo los tests que pasan. No modifiques nada dentro de src/test. Al terminar llamá a finish diciendo qué archivo y línea estaban mal y por qué.",
+        "Hay tests fallando. Además, soporte reporta que al intentar confirmar una reserva (PATCH /api/bookings/:bid/status con status 'confirmada') la API responde con error. Encontrá la causa raíz de ambos problemas en el código fuente (no en los tests), corregila con el cambio mínimo y confirmá corriendo los tests que pasan. No modifiques nada dentro de src/test. Al terminar llamá a finish diciendo qué archivos y líneas estaban mal y por qué.",
       protected: ["src/test", "jest.config.js", "package.json"],
       mutations: [
         {
@@ -512,11 +526,12 @@ export default {
           find: 'const validStatuses = ["pendiente", "confirmada", "cancelada"];',
           replace: 'const validStatuses = ["pendiente", "confirmada"];',
         },
+        // Acepta cualquier estado: lo mata cualquier test que verifique un estado inválido.
+        // (Antes agregaba "finalizada", que solo moría si el test usaba justo ese valor.)
         {
           file: "src/services/bookings.service.js",
-          find: 'const validStatuses = ["pendiente", "confirmada", "cancelada"];',
-          replace:
-            'const validStatuses = ["pendiente", "confirmada", "cancelada", "finalizada"];',
+          find: "if (!validStatuses.includes(newStatus)) {",
+          replace: "if (false && !validStatuses.includes(newStatus)) {",
         },
         {
           file: "src/services/bookings.service.js",

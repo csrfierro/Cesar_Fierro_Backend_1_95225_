@@ -91,6 +91,16 @@ const THINK =
     ? args.think === true || args.think === "true"
     : (cfg.think ?? null);
 const CTX = Number(cfg.ctx || 32768);
+// Muestreo recomendado por cada fabricante: modelOptions es { "parte del nombre": { opciones } }.
+// Los modelos de razonamiento con temperatura baja tienden a repetir el mismo razonamiento en
+// bucle; por eso cada uno corre con lo que recomienda su ficha.
+const optionsFor = (model) =>
+  Object.entries(cfg.modelOptions || {})
+    .filter(([k]) => model.toLowerCase().includes(k.toLowerCase()))
+    .reduce((acc, [, v]) => ({ ...acc, ...v }), {});
+// Tope de tokens generados por paso (incluye el razonamiento): corta un paso desbocado antes de
+// que se coma todo el contexto y el tiempo de la corrida. 0 = sin tope.
+const MAX_TOKENS_STEP = Number(cfg.maxTokensPerStep || 0);
 const MAX_MIN = Number(cfg.maxMinutes || 20);
 const MAX_STEPS = Number(cfg.maxSteps || 40);
 // Corta la corrida si el modelo repite esta cantidad de llamadas que ya había hecho sin haber
@@ -345,12 +355,23 @@ function makeExecutor(cwd, st) {
     replace_in_file: ({ path: p, old_str, new_str }) => {
       const abs = safe(cwd, p);
       const t = fs.readFileSync(abs, "utf8");
-      const n = t.split(old_str).length - 1;
+      let oldS = String(old_str);
+      let newS = String(new_str);
+      let n = t.split(oldS).length - 1;
+      // Archivos con saltos de línea de Windows (CRLF): los modelos mandan old_str con LF y no
+      // coincide nunca, así que terminan reescribiendo el archivo entero con write_file. Si no
+      // aparece tal cual, se reintenta con los saltos del archivo.
+      if (n === 0 && t.includes("\r\n") && oldS.includes("\n")) {
+        const crlf = (x) => x.replace(/\r?\n/g, "\r\n");
+        oldS = crlf(oldS);
+        newS = crlf(newS);
+        n = t.split(oldS).length - 1;
+      }
       if (n !== 1)
         return `ERROR: old_str aparece ${n} veces; debe aparecer exactamente 1.`;
       fs.writeFileSync(
         abs,
-        t.replace(old_str, () => new_str),
+        t.replace(oldS, () => newS),
       );
       return "OK";
     },
@@ -450,6 +471,8 @@ async function chat(model, messages, tools, signal) {
     options: {
       num_ctx: CTX,
       temperature: cfg.temperature ?? 0.2,
+      ...(MAX_TOKENS_STEP ? { num_predict: MAX_TOKENS_STEP } : {}),
+      ...optionsFor(model),
       seed: runSeed,
     },
   };
@@ -648,6 +671,7 @@ async function runAgent(model, task, cwd) {
     evalTok: 0,
     evalNs: 0,
     thinkingChars: 0,
+    cutSteps: 0, // pasos cortados por tope de tokens o por contexto lleno (done_reason "length")
     endedBy: "",
     error: "",
   };
@@ -680,6 +704,7 @@ async function runAgent(model, task, cwd) {
     m.evalTok += s.eval_count || 0;
     m.evalNs += s.eval_duration || 0;
     m.thinkingChars += (res.message.thinking || "").length;
+    if (s.done_reason === "length") m.cutSteps++;
     messages.push(res.message);
     const calls = res.message.tool_calls || [];
     if (!calls.length) {
@@ -1334,10 +1359,25 @@ async function validate(ref) {
         } else {
           const r = run("npm", ["test"], wt, 300000);
           const j = parseJest(r.out);
-          if (t.type === "fix")
+          if (t.type === "fix") {
             say(
               `• ${id}: con mutaciones npm test -> exit ${r.code}, ${j.failed} tests fallan ${r.code !== 0 ? "✔" : "✖ (tienen que romper algún test)"}`,
             );
+            // Cada mutación por separado: si una no rompe ningún test visible, el modelo solo
+            // puede encontrarla si el enunciado describe su síntoma.
+            if (t.mutations.length > 1) {
+              git(wt, "checkout", "--", ".");
+              t.mutations.forEach((mu, i) => {
+                applyMutations(wt, [mu]);
+                const ri = run("npm", ["test"], wt, 300000);
+                say(
+                  `• ${id}: mutación ${i + 1} sola (${mu.file}) ${ri.code !== 0 ? "rompe tests visibles ✔" : "⚠ no rompe ningún test visible: el enunciado tiene que describir su síntoma"}`,
+                );
+                git(wt, "checkout", "--", ".");
+              });
+              applyMutations(wt, t.mutations);
+            }
+          }
           else
             say(
               `• ${id}: mutaciones aplican ✔ | con ellas fallan ${j.failed} tests existentes (informativo)`,
@@ -1726,6 +1766,14 @@ async function main() {
             // (preflight en falla) hace que cualquier modelo falle.
             validRun: g.fields.infraOk !== false,
             thinkingChars: a.m.thinkingChars,
+            cutSteps: a.m.cutSteps,
+            // Muestreo efectivo de la corrida (modelOptions pisa lo general).
+            sampling: Object.entries({
+              temperature: cfg.temperature ?? 0.2,
+              ...optionsFor(model),
+            })
+              .map(([k, v]) => `${k}=${v}`)
+              .join(" "),
             gpuPct: gpu,
             seed: runSeed,
             ...g.fields,
