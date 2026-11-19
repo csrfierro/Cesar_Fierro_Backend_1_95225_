@@ -5,6 +5,7 @@
  *   node BENCH_runner.mjs --repo "C:\ruta\al\proyecto"            corre todo
  *   node BENCH_runner.mjs --repo "..." --validate                 verifica la config sin llamar a modelos
  *   node BENCH_runner.mjs --repo "..." --models qwen3.6:35b-a3b --tasks t1,t2 --runs 3
+ *   (por defecto 1 pasada por tarea; --runs N pisa lo que diga la config)
  *   node BENCH_runner.mjs --repo "..." --config otra_config.mjs   (también acepta .json)
  *
  * Archivos del benchmark:
@@ -55,7 +56,20 @@ let MODELS = [];
 const TASK_IDS = args.tasks
   ? String(args.tasks).split(",")
   : Object.keys(cfg.tasks);
-const RUNS = Number(args.runs || cfg.runs || 1);
+// Pasadas por tarea: 1 por defecto. Prioridad: --runs > "runs" de la tarea > "runs" general.
+const toRuns = (v, origen) => {
+  if (v === undefined || v === null || v === "") return undefined;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1) {
+    console.error(`\n✖ ${origen} tiene que ser un entero mayor o igual a 1 (recibí: ${v})\n`);
+    process.exit(1);
+  }
+  return n;
+};
+const CLI_RUNS = toRuns(args.runs === true ? undefined : args.runs, "--runs");
+const RUNS = CLI_RUNS ?? toRuns(cfg.runs, `"runs" en ${path.basename(CONFIG_PATH)}`) ?? 1;
+const runsOf = (task, id) =>
+  CLI_RUNS ?? toRuns(task.runs, `"runs" de la tarea ${id}`) ?? RUNS;
 const OLLAMA = String(
   args.url || cfg.ollamaUrl || "http://localhost:11434",
 ).replace(/\/$/, "");
@@ -1105,9 +1119,8 @@ async function validate(ref) {
         const miss = (t.expectFiles || []).filter((x) => !fs.existsSync(path.join(wt, x)));
         console.log(`• ${id}: archivos esperados ${miss.length ? "✖ no existen: " + miss.join(", ") : "✔"}`);
       }
-      const r = t.runs || RUNS;
-      if (t.type === "fix" && !args.runs && r < 3)
-        console.log(`• ${id}: ⚠ runs=${r}: con tareas casi binarias conviene 3 o más corridas`);
+      const r = runsOf(t, id);
+      console.log(`• ${id}: pasadas: ${r}${t.type === "fix" && r < 3 ? " (ℹ tarea casi binaria: con --runs 3 el promedio es más confiable)" : ""}`);
     }
 
     let ollamaOk = true;
@@ -1243,7 +1256,7 @@ async function main() {
   const outDir = path.resolve(HERE, "BENCH_results", stamp);
   fs.mkdirSync(outDir, { recursive: true });
   console.log(
-    `Commit base: ${ref.slice(0, 8)} | ctx ${CTX} | think ${THINK === null ? "por defecto" : THINK} | máx ${MAX_MIN} min / ${MAX_STEPS} pasos`,
+    `Commit base: ${ref.slice(0, 8)} | pasadas ${CLI_RUNS ? CLI_RUNS + " (--runs)" : RUNS} | ctx ${CTX} | think ${THINK === null ? "por defecto" : THINK} | máx ${MAX_MIN} min / ${MAX_STEPS} pasos`,
   );
   console.log(`Resultados en: ${outDir}\n`);
 
@@ -1269,8 +1282,8 @@ async function main() {
 
     for (const id of TASK_IDS) {
       const task = cfg.tasks[id];
-      // --runs en la línea de comandos pisa todo; si no, cada tarea puede tener su propio runs.
-      const nRuns = args.runs ? RUNS : Number(task.runs || RUNS);
+      // --runs en la línea de comandos pisa todo; si no, cada tarea puede tener su propio runs (1 por defecto).
+      const nRuns = runsOf(task, id);
       for (let r = 1; r <= nRuns; r++) {
         runSeed = BASE_SEED + (r - 1);
         const tag = `${model.replace(/[^\w.-]+/g, "_")}__${id}__${r}`;
@@ -1390,23 +1403,33 @@ async function main() {
       };
     }),
   );
-  // Ranking general por modelo (promedio de score sobre todas sus tareas y corridas)
+  // Ranking general por modelo. Primero se promedia cada tarea (sus corridas válidas) y después
+  // se promedian esas tareas entre sí: así cada tarea pesa lo mismo aunque tenga más corridas.
+  // Las corridas individuales no se tocan: siguen completas en summary.csv y en los .json/.patch.
   const byModel = {};
   for (const r of rows.filter((x) => x.seconds !== undefined))
     (byModel[r.model] ||= []).push(r);
-  console.log("\n========= RANKING POR MODELO (score sin corridas con ctx lleno) =========");
+  console.log("\n========= RANKING POR MODELO (promedio de tareas, sin corridas con ctx lleno) =========");
   console.table(
     Object.entries(byModel)
       .map(([model, all]) => {
         const v = all.filter((x) => x.validRun);
+        const perTask = {};
+        for (const x of v) (perTask[x.task] ||= []).push(x);
+        const taskMeans = Object.values(perTask).map((runs) => mean(runs, "score"));
+        const totalTasks = new Set(all.map((x) => x.task)).size;
         return {
-        modelo: model.length > 34 ? "…" + model.slice(-33) : model,
-        corridas: all.length,
-        "ctx lleno": all.length - v.length,
-        score: mean(v, "score"),
-        "score mín": v.length ? Math.min(...v.map((x) => x.score)) : NaN,
-        "seg total": Math.round(all.reduce((s, x) => s + x.seconds, 0)),
-        "fin por finish": `${all.filter((x) => x.endedBy === "finish").length}/${all.length}`,
+          modelo: model.length > 34 ? "…" + model.slice(-33) : model,
+          tareas: `${taskMeans.length}/${totalTasks}`,
+          corridas: all.length,
+          "ctx lleno": all.length - v.length,
+          score: taskMeans.length
+            ? +(taskMeans.reduce((s, x) => s + x, 0) / taskMeans.length).toFixed(1)
+            : NaN,
+          "peor tarea": taskMeans.length ? Math.min(...taskMeans) : NaN,
+          "score mín": v.length ? Math.min(...v.map((x) => x.score)) : NaN,
+          "seg total": Math.round(all.reduce((s, x) => s + x.seconds, 0)),
+          "fin por finish": `${all.filter((x) => x.endedBy === "finish").length}/${all.length}`,
         };
       })
       .sort((a, b) => (b.score || -1) - (a.score || -1)),
