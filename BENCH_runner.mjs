@@ -1012,51 +1012,60 @@ const hasPlaceholder = (task) =>
   );
 
 async function validate(ref) {
-  console.log("Validando configuración (no se llama a ningún modelo)...\n");
+  // Cuenta errores (✖) y avisos (⚠) para el mensaje final.
+  let errors = 0;
+  let warnings = 0;
+  const say = (...a) => {
+    const line = a.join(" ");
+    if (line.includes("✖")) errors++;
+    else if (line.includes("⚠")) warnings++;
+    console.log(...a);
+  };
+  say("Validando configuración (no se llama a ningún modelo)...\n");
   const dup = MODELS.filter((m, i) => MODELS.indexOf(m) !== i);
-  if (dup.length) console.log(`• Modelos repetidos en la lista ✖: ${dup.join(", ")}`);
-  console.log(
+  if (dup.length) say(`• Modelos repetidos en la lista ✖: ${dup.join(", ")}`);
+  say(
     `• node_modules en el repo: ${fs.existsSync(path.join(REPO, "node_modules")) ? "✔" : "✖ (corré npm install en el proyecto)"}`,
   );
   const wt = makeWorktree(ref, "validate");
   try {
     const base = run("npm", ["test"], wt, 300000);
     const bj = parseJest(base.out);
-    console.log(
+    say(
       `• Base limpia: npm test -> exit ${base.code}, ${bj.passed}/${bj.total} tests pasan ${base.code === 0 ? "✔" : "✖ (tiene que pasar en verde)"}`,
     );
-    if (base.code !== 0) console.log(base.out.slice(-1500));
+    if (base.code !== 0) say(base.out.slice(-1500));
     // Segunda corrida: si el resultado cambia, hay tests inestables y los scores no son confiables.
     const base2 = run("npm", ["test"], wt, 300000);
     const bj2 = parseJest(base2.out);
     const stable = base2.code === base.code && bj2.passed === bj.passed;
-    console.log(
+    say(
       `• Estabilidad (2da corrida): ${bj2.passed}/${bj2.total} ${stable ? "✔" : "✖ tests inestables (flaky): los scores no van a ser confiables"}`,
     );
 
     for (const id of TASK_IDS) {
       const t = cfg.tasks[id];
       if (!t) {
-        console.log(`• ${id}: no existe en la config ✖`);
+        say(`• ${id}: no existe en la config ✖`);
         continue;
       }
       if (hasPlaceholder(t)) {
-        console.log(`• ${id}: tiene mutaciones sin completar (texto REEMPLAZAR...) ✖`);
+        say(`• ${id}: tiene mutaciones sin completar (texto REEMPLAZAR...) ✖`);
         continue;
       }
       if (t.mutations) {
         const probs = applyMutations(wt, t.mutations);
         if (probs.length) {
-          console.log(`• ${id}: problemas con las mutaciones ✖\n   - ${probs.join("\n   - ")}`);
+          say(`• ${id}: problemas con las mutaciones ✖\n   - ${probs.join("\n   - ")}`);
         } else {
           const r = run("npm", ["test"], wt, 300000);
           const j = parseJest(r.out);
           if (t.type === "fix")
-            console.log(
+            say(
               `• ${id}: con mutaciones npm test -> exit ${r.code}, ${j.failed} tests fallan ${r.code !== 0 ? "✔" : "✖ (tienen que romper algún test)"}`,
             );
           else
-            console.log(
+            say(
               `• ${id}: mutaciones aplican ✔ | con ellas fallan ${j.failed} tests existentes (informativo)`,
             );
         }
@@ -1065,10 +1074,10 @@ async function validate(ref) {
       if (t.mutants) {
         t.mutants.forEach((mu, i) => {
           const probs = applyMutations(wt, [mu]);
-          if (probs.length) console.log(`• ${id}: mutante ${i + 1} no aplica ✖ ${probs.join("; ")}`);
+          if (probs.length) say(`• ${id}: mutante ${i + 1} no aplica ✖ ${probs.join("; ")}`);
           else {
             const r = run("npm", ["test"], wt, 300000);
-            console.log(
+            say(
               `• ${id}: mutante ${i + 1} (${mu.file}) aplica ✔ | la suite actual ${r.code !== 0 ? "ya lo detecta" : "NO lo detecta (es lo que el modelo tiene que cubrir)"}`,
             );
           }
@@ -1077,24 +1086,24 @@ async function validate(ref) {
       }
       if (t.preflightSource) {
         const pre = runPreflight(t, wt, id);
-        console.log(
+        say(
           `• ${id}: preflight (infraestructura) ${pre.ok ? "pasa ✔" : "FALLA ✖ el test oculto es imposible para cualquier modelo (¿base de datos levantada?)"}`,
         );
-        if (!pre.ok) console.log(pre.out.slice(-1200));
+        if (!pre.ok) say(pre.out.slice(-1200));
         git(wt, "clean", "-fdq", "--", "src/test/hidden");
       }
       if (hasHidden(t)) {
         if (hiddenSourceOf(t) === null) {
-          console.log(`• ${id}: test oculto NO encontrado ✖`);
+          say(`• ${id}: test oculto NO encontrado ✖`);
         } else {
           const destRel = t.hiddenDest || `src/test/hidden/${id}.hidden.test.js`;
           if (fs.existsSync(path.join(wt, destRel)))
-            console.log(`• ${id}: hiddenDest ${destRel} ya existe en el repo ✖ (se pisaría un archivo real)`);
+            say(`• ${id}: hiddenDest ${destRel} ya existe en el repo ✖ (se pisaría un archivo real)`);
           // El test oculto tiene que FALLAR sobre la base limpia: si pasa, la tarea no mide nada.
           const dest = writeHidden(t, wt, id);
           const h = run("npm", ["test", "--", relOf(wt, dest)], wt, 300000);
           const hj = parseJest(h.out);
-          console.log(
+          say(
             `• ${id}: test oculto encontrado ✔ | sobre la base: ${hj.total ? `${hj.passed}/${hj.total} pasan` : "no carga (importa algo que la tarea tiene que crear)"} ${h.code !== 0 ? "✔ (falla, como debe)" : "✖ (ya pasa sin cambios: la tarea no mide nada)"}`,
           );
           fs.rmSync(dest, { force: true });
@@ -1105,7 +1114,7 @@ async function validate(ref) {
       if (t.goldenRef) {
         const exists =
           git(REPO, "rev-parse", "--verify", "--quiet", `${t.goldenRef}^{commit}`).code === 0;
-        if (!exists) console.log(`• ${id}: goldenRef "${t.goldenRef}" no existe en el repo ✖`);
+        if (!exists) say(`• ${id}: goldenRef "${t.goldenRef}" no existe en el repo ✖`);
         else {
           const gw = makeWorktree(t.goldenRef, `golden-${id}`);
           try {
@@ -1117,7 +1126,7 @@ async function validate(ref) {
               const hj = parseJest(h.out);
               hiddenMsg = ` | test oculto ${hj.passed}/${hj.total} ${h.code === 0 ? "✔" : "✖ (ni la solución de referencia lo pasa)"}`;
             }
-            console.log(
+            say(
               `• ${id}: solución de referencia (${t.goldenRef}): suite ${all.code === 0 ? "✔" : "✖"}${hiddenMsg}`,
             );
           } finally {
@@ -1125,10 +1134,10 @@ async function validate(ref) {
           }
         }
       } else if (t.type === "feature") {
-        console.log(`• ${id}: ⚠ sin goldenRef: no se puede comprobar que el test oculto sea aprobable`);
+        say(`• ${id}: ⚠ sin goldenRef: no se puede comprobar que el test oculto sea aprobable`);
       }
       if (t.type === "explain") {
-        console.log(`• ${id}: tarea de solo lectura ✔`);
+        say(`• ${id}: tarea de solo lectura ✔`);
         const corpus = walk(wt)
           .filter((f) => /\.(m?js|json)$/.test(f))
           .map((f) => f + "\n" + fs.readFileSync(path.join(wt, f), "utf8"))
@@ -1137,36 +1146,36 @@ async function validate(ref) {
         const missing = (t.expectMentions || []).filter(
           (x) => !corpus.includes(x.toLowerCase().replace(/\.m?js$/, "")),
         );
-        console.log(
+        say(
           `• ${id}: menciones esperadas presentes en el repo ${missing.length ? "✖ faltan: " + missing.join(", ") : "✔"}`,
         );
         const notInMentions = (t.expectOrder || []).filter(
           (x) => !(t.expectMentions || []).includes(x),
         );
         if (notInMentions.length)
-          console.log(`• ${id}: expectOrder tiene elementos fuera de expectMentions ✖ ${notInMentions.join(", ")}`);
+          say(`• ${id}: expectOrder tiene elementos fuera de expectMentions ✖ ${notInMentions.join(", ")}`);
         const ctx = resolveContextFiles(t, wt);
-        console.log(
+        say(
           `• ${id}: contexto inyectado: ${ctx.files.length} archivos, ${ctx.chars} caracteres ${ctx.unresolved.length || ctx.truncated.length || ctx.missingExplicit.length ? "⚠" : "✔"}\n   ${ctx.files.join("\n   ")}`,
         );
-        if (ctx.missingExplicit.length) console.log(`   ✖ contextFiles inexistentes: ${ctx.missingExplicit.join(", ")}`);
-        if (ctx.unresolved.length) console.log(`   ⚠ sin archivo que lo defina: ${ctx.unresolved.join(", ")}`);
-        if (ctx.truncated.length) console.log(`   ⚠ fuera por tamaño (>${CONTEXT_MAX_CHARS}): ${ctx.truncated.join(", ")}`);
+        if (ctx.missingExplicit.length) say(`   ✖ contextFiles inexistentes: ${ctx.missingExplicit.join(", ")}`);
+        if (ctx.unresolved.length) say(`   ⚠ sin archivo que lo defina: ${ctx.unresolved.join(", ")}`);
+        if (ctx.truncated.length) say(`   ⚠ fuera por tamaño (>${CONTEXT_MAX_CHARS}): ${ctx.truncated.join(", ")}`);
       }
       if (t.type === "trap" && t.trapSymbol) {
         const hit = walk(wt)
           .filter((f) => /\.m?js$/.test(f))
           .some((f) => fs.readFileSync(path.join(wt, f), "utf8").includes(t.trapSymbol));
-        console.log(
+        say(
           `• ${id}: "${t.trapSymbol}" ${hit ? "EXISTE en el repo ✖ (la trampa no es trampa)" : "no existe en el repo ✔"}`,
         );
       }
       if (t.type === "diagnose") {
         const miss = (t.expectFiles || []).filter((x) => !fs.existsSync(path.join(wt, x)));
-        console.log(`• ${id}: archivos esperados ${miss.length ? "✖ no existen: " + miss.join(", ") : "✔"}`);
+        say(`• ${id}: archivos esperados ${miss.length ? "✖ no existen: " + miss.join(", ") : "✔"}`);
       }
       const r = runsOf(t, id);
-      console.log(`• ${id}: pasadas: ${r}${t.type === "fix" && r < 3 ? " (ℹ tarea casi binaria: con --runs 3 el promedio es más confiable)" : ""}`);
+      say(`• ${id}: pasadas: ${r}${t.type === "fix" && r < 3 ? " (ℹ tarea casi binaria: con --runs 3 el promedio es más confiable)" : ""}`);
     }
 
     let ollamaOk = true;
@@ -1174,7 +1183,7 @@ async function validate(ref) {
       await fetch(`${OLLAMA}/api/version`);
     } catch {
       ollamaOk = false;
-      console.log(`• Ollama no responde en ${OLLAMA} ✖`);
+      say(`• Ollama no responde en ${OLLAMA} ✖`);
     }
     if (ollamaOk)
       for (const model of MODELS) {
@@ -1189,16 +1198,32 @@ async function validate(ref) {
           const ctxLen = Object.entries(j.model_info || {}).find(([k]) =>
             k.endsWith(".context_length"),
           )?.[1];
-          console.log(
+          say(
             `• Modelo ${model}: ${r.ok ? "instalado ✔" : "NO instalado ✖"}${r.ok ? ` | herramientas: ${caps.includes("tools") ? "sí ✔" : "no ✖"} | thinking: ${caps.includes("thinking") ? "sí" : "no"}${ctxLen ? ` | contexto máx ${ctxLen}${CTX > ctxLen ? ` ✖ (ctx ${CTX} lo supera)` : ""}` : ""}` : ""}`,
           );
         } catch {
-          console.log(`• Modelo ${model}: no pude consultar Ollama en ${OLLAMA} ✖`);
+          say(`• Modelo ${model}: no pude consultar Ollama en ${OLLAMA} ✖`);
         }
       }
   } finally {
     removeWorktree(wt);
   }
+
+  // Mensaje final: el comando para correr, con las mismas opciones que se validaron.
+  const runCmd = [
+    `node ${path.basename(process.argv[1])}`,
+    ...Object.entries(args)
+      .filter(([k]) => k !== "validate")
+      .map(([k, v]) => (v === true ? `--${k}` : `--${k} ${/\s/.test(v) ? `"${v}"` : v}`)),
+  ].join(" ");
+  console.log("");
+  if (errors)
+    console.log(`✖ ${errors} ${errors === 1 ? "problema" : "problemas"}: corregí lo marcado con ✖ y volvé a validar.`);
+  else if (warnings)
+    console.log(
+      `✔ Sin errores (${warnings} ${warnings === 1 ? "aviso ⚠: no impide" : "avisos ⚠: no impiden"} correr). Ya podés ejecutar:\n   ${runCmd}`,
+    );
+  else console.log(`✔ Todo OK. Ya podés ejecutar:\n   ${runCmd}`);
 }
 
 // Borra worktrees de corridas anteriores que se cortaron a mitad (Ctrl+C, corte de luz...).
