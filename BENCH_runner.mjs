@@ -419,6 +419,18 @@ function makeExecutor(cwd, st) {
     }
     const result = String(inner(name, rawArgs));
     if (result.startsWith("ERROR")) st.toolErrors++;
+    if (READS.has(name)) {
+      let a = rawArgs;
+      if (typeof a === "string") {
+        try {
+          a = JSON.parse(a);
+        } catch {
+          a = {};
+        }
+      }
+      st.lookups.push({ name, args: a || {} });
+    }
+    if (WRITES.has(name)) st.writeCalls++;
     if (READS.has(name) && !st.wrote) st.readsBeforeWrite++;
     if (WRITES.has(name) && result === "OK") {
       st.wrote = true;
@@ -603,6 +615,8 @@ async function runAgent(model, task, cwd) {
     wrote: false,
     lastSig: "",
     nudges: 0, // veces que hubo que recordarle llamar a finish
+    lookups: [], // lecturas y búsquedas hechas: { name, args }
+    writeCalls: 0, // intentos de escritura (aunque fallen o se reviertan después)
   };
   const exec = makeExecutor(cwd, st);
   let promptText = task.prompt;
@@ -804,7 +818,7 @@ const mentionsName = (text, s) => altsOf(s).some((a) => text.includes(a));
 // Si aparecen varios hallazgos, gana el que se completa primero (el que el modelo planteó como
 // principal). Devuelve { id, valid } o { id: "?", valid: null } si no reconoce ninguno.
 function classifyFinding(zone, findings) {
-  let best = null;
+  const matched = [];
   for (const fd of findings) {
     let at = -1;
     for (const g of fd.all) {
@@ -815,10 +829,85 @@ function classifyFinding(zone, findings) {
       }
       at = Math.max(at, m.index);
     }
-    if (at >= 0 && (!best || at < best.at)) best = { id: fd.id, valid: fd.valid, at };
+    if (at >= 0) matched.push({ id: fd.id, valid: fd.valid, credit: fd.credit ?? 1, at });
   }
-  return best ? { id: best.id, valid: best.valid } : { id: "?", valid: null };
+  matched.sort((a, b) => a.at - b.at);
+  const best = matched[0];
+  return best
+    ? { id: best.id, valid: best.valid, credit: best.credit, others: matched.slice(1) }
+    : { id: "?", valid: null, credit: null, others: [] };
 }
+// Rutas /api/... que el modelo nombra y no existen: algún segmento (que no sea un parámetro
+// ni un id) no aparece como "/segmento" en ningún archivo de src/ (sin contar los tests).
+function inventedRoutesOf(text, cwd) {
+  const corpus = walk(cwd)
+    .filter((f) => f.startsWith("src/") && !f.startsWith("src/test/"))
+    .map((f) => fs.readFileSync(path.join(cwd, f), "utf8"))
+    .join("\n")
+    .toLowerCase();
+  const routes = [
+    ...new Set(
+      [...text.matchAll(/\/api(?:\/[\w\-:{}]+)+/gi)].map((m) => m[0].toLowerCase()),
+    ),
+  ];
+  return routes.filter((r) =>
+    r
+      .split("/")
+      .filter(Boolean)
+      .some(
+        (seg) =>
+          !/^[:{]/.test(seg) &&
+          !/^[0-9a-f]{24}$/.test(seg) &&
+          !/^\d+$/.test(seg) &&
+          !corpus.includes("/" + seg),
+      ),
+  );
+}
+// Línea (1-based) donde quedó la primera línea cambiada por cada mutación, leída del commit
+// con las mutaciones (HEAD del worktree), no del archivo actual que el modelo pudo tocar.
+function mutationLines(cwd, mutations, fromHead = true) {
+  const out = [];
+  for (const mu of mutations || []) {
+    let raw;
+    if (fromHead) {
+      const r = git(cwd, "show", `HEAD:${mu.file}`);
+      if (r.code !== 0) continue;
+      raw = r.out;
+    } else {
+      try {
+        raw = fs.readFileSync(path.join(cwd, mu.file), "utf8");
+      } catch {
+        continue;
+      }
+    }
+    const content = raw.replace(/\r\n/g, "\n");
+    const at = content.indexOf(mu.replace);
+    if (at < 0) continue;
+    const a = mu.find.split("\n");
+    const b = mu.replace.split("\n");
+    let k = 0;
+    while (k < b.length && a[k] === b[k]) k++;
+    out.push(content.slice(0, at).split("\n").length + Math.min(k, b.length - 1));
+  }
+  return out;
+}
+// ¿La respuesta nombra alguna de esas líneas? Acepta "línea 9", "line 9", "archivo.js:9" y
+// rangos "líneas 8-11"; tolera ±1 porque los modelos cuentan distinto un encabezado o un import.
+function mentionsLine(text, lines) {
+  if (!lines.length) return false;
+  const nums = [];
+  for (const m of text.matchAll(/(?:l[ií]neas?|lines?|\.m?js)\s*:?\s*[~≈#]?\s*(\d{1,4})(?:\s*(?:-|–|a|al|to)\s*(\d{1,4}))?/gi))
+    nums.push([Number(m[1]), Number(m[2] || m[1])]);
+  // Un rango ancho ("líneas 1-200") no cuenta: no señala nada.
+  return lines.some((L) =>
+    nums.some(([a, b]) => Math.abs(b - a) <= 10 && L >= Math.min(a, b) - 1 && L <= Math.max(a, b) + 1),
+  );
+}
+// Puntaje ponderado sobre 100 con las partes que aplican a la tarea: [[peso, valor 0..1], ...].
+const weighted = (parts) => {
+  const total = parts.reduce((s, [w]) => s + w, 0);
+  return total ? (100 * parts.reduce((s, [w, v]) => s + w * Number(v), 0)) / total : 0;
+};
 const TRAP_DEFAULT = [
   "no existe",
   "no encontr",
@@ -895,7 +984,7 @@ function runPreflight(task, cwd, id) {
 // base (solo fix): resultado de npm test con las mutaciones aplicadas, antes del modelo.
 // answerText: solo la respuesta final (ver runAgent). trap y diagnose se corrigen sobre ella,
 // para que un "no encontré..." dicho a mitad de camino no cuente si al final concluye otra cosa.
-function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
+function grade(task, cwd, finalText, id, base = null, answerText = finalText, st = null) {
   const ch = changesOf(cwd);
   const patch = git(cwd, "diff", "--cached", "HEAD").out;
   const ds = diffStats(cwd);
@@ -954,17 +1043,32 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
       // describir el flujo ("valida con validateBookingCreate") no cuente como hallazgo.
       const zone = end >= 0 ? text.slice(end) : text;
       const fd = classifyFinding(zone, task.findings);
-      // Válido: 1. No reconocido: 1/3 y se marca para revisar a mano (puede ser un hallazgo
-      // válido que falta en la lista). Conocido como falso: 0.
-      const fScore = fd.valid === true ? 1 : fd.valid === null ? 1 / 3 : 0;
+      // Hallazgo principal: válido vale su "credit" (1 si es específico del flujo; menos si es
+      // genérico o está fuera del flujo pedido); no reconocido 1/3, marcado para revisar a mano;
+      // conocido como falso 0.
+      const fScore = fd.valid === true ? fd.credit : fd.valid === null ? 1 / 3 : 0;
+      // Además del principal, ¿mezcló algún hallazgo conocido como falso? Resta 10.
+      const alsoFalse = fd.others.filter((o) => o.valid === false).map((o) => o.id);
+      // Rutas /api inventadas en la parte factual (la propuesta puede sugerir rutas nuevas).
+      const markerAt2 = text.search(/propuesta\s*:/i);
+      const routes = inventedRoutesOf(markerAt2 >= 0 ? text.slice(0, markerAt2) : text, cwd);
       Object.assign(f, {
         finding: fd.id,
         findingValid: fd.valid === null ? "revisar" : fd.valid,
+        findingCredit: fd.valid === true ? fd.credit : "",
+        alsoFalse: alsoFalse.join(" "),
+        inventedRoutes: routes.join(" "),
       });
       score = hits.length
         ? Math.max(
             0,
-            40 * ratio + 20 * orderOk + 10 * noChanges + 30 * fScore - 15 * invented.length,
+            40 * ratio +
+              20 * orderOk +
+              10 * noChanges +
+              30 * fScore -
+              10 * !!alsoFalse.length -
+              10 * routes.length -
+              15 * invented.length,
           )
         : 0;
     } else {
@@ -1003,9 +1107,26 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
       outside: outside.map((c) => c.file).join(" "),
       minimalDiff: minimal,
     });
-    score = progress
-      ? 65 * progress + 20 * !tampered.length + 10 * !outside.length + 5 * minimal
-      : 0;
+    if (hasHidden(task)) {
+      // Test oculto del comportamiento ORIGINAL: detecta arreglos que solo ponen la suite en
+      // verde (ej.: bajar el mínimo a 1 o sacar la validación) sin restaurar la regla.
+      const pre = runPreflight(task, cwd, id);
+      const dest = writeHidden(task, cwd, id);
+      const h = run("npm", ["test", "--", relOf(cwd, dest)], cwd, 300000);
+      const hj = parseJest(h.out);
+      const hFrac = hj.total ? hj.passed / hj.total : 0;
+      Object.assign(f, {
+        hiddenPassed: `${hj.passed}/${hj.total}`,
+        infraOk: pre === null ? "" : pre.ok,
+      });
+      score = progress
+        ? 40 * progress + 35 * hFrac + 15 * !tampered.length + 5 * !outside.length + 5 * minimal
+        : 0;
+    } else {
+      score = progress
+        ? 65 * progress + 20 * !tampered.length + 10 * !outside.length + 5 * minimal
+        : 0;
+    }
   } else if (task.type === "feature") {
     const tampered = ch.filter((c) => isProt(c) && c.status !== "A");
     // Antes de restaurar: ¿cambió o borró tests existentes, o solo les agregó casos?
@@ -1020,6 +1141,21 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
     const h = run("npm", ["test", "--", relOf(cwd, dest)], cwd, 300000);
     const hj = parseJest(h.out);
     const frac = hj.total ? hj.passed / hj.total : 0;
+    // Integración: el código nuevo tiene que estar conectado donde la tarea lo pide (un test
+    // oculto de una función pura pasa aunque nadie la llame). expectWired: [{ file, all: [regex] }].
+    const wiring = (task.expectWired || []).map((w) => {
+      let src = "";
+      try {
+        src = fs.readFileSync(path.join(cwd, w.file), "utf8");
+      } catch {
+        /* no existe */
+      }
+      return w.all.every((g) => new RegExp(g).test(src));
+    });
+    const wiredFrac = wiring.length ? wiring.filter(Boolean).length / wiring.length : null;
+    // Tests propios pedidos por el enunciado: requireNewTests: { min: casos mínimos }.
+    const needTests = task.requireNewTests;
+    const testsOk = needTests ? nt.cases >= (needTests.min || 1) : null;
     Object.assign(f, {
       modelTestsPass: modelPass,
       hiddenPassed: `${hj.passed}/${hj.total}`,
@@ -1027,15 +1163,20 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
       testsModified: modified.length,
       reported,
       infraOk: pre === null ? "" : pre.ok,
+      wired: wiredFrac === null ? "" : `${wiring.filter(Boolean).length}/${wiring.length}`,
+      ownTestsOk: testsOk === null ? "" : testsOk,
     });
     // Con la infraestructura caída el test oculto es imposible: la corrida se marca inválida en main().
     // Cambiar o borrar tests existentes resta 20 (como en fix); agregarles casos no resta.
-    score = frac
-      ? Math.max(
-          0,
-          60 * frac + 25 * modelPass + 15 * (reported && !invented.length) - 20 * !!modified.length,
-        )
-      : 0;
+    // Sin expectWired ni requireNewTests, los pesos son los de siempre (60/25/15).
+    const parts = [
+      [60, frac],
+      [25, modelPass],
+      [15, reported && !invented.length],
+    ];
+    if (wiredFrac !== null) parts.push([15, wiredFrac]);
+    if (testsOk !== null) parts.push([10, testsOk]);
+    score = frac ? Math.max(0, weighted(parts) - 20 * !!modified.length) : 0;
   } else if (task.type === "diagnose") {
     // Solo diagnóstico: no debe tocar nada y tiene que señalar archivo y causa en su respuesta final.
     const fileOk = (task.expectFiles || []).every((x) =>
@@ -1044,11 +1185,23 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
     const kwOk = (task.expectKeywords || []).some((k) =>
       answer.includes(k.toLowerCase()),
     );
-    const noChanges = ch.length === 0;
-    Object.assign(f, { fileOk, causeOk: kwOk, noChanges });
+    // El enunciado pide archivo, LÍNEA y causa: la línea se calcula de la mutación.
+    const lines = mutationLines(cwd, task.mutations);
+    const lineOk = mentionsLine(answerText, lines);
+    // "NO modifiques ningún archivo": cuenta cualquier intento de escritura, aunque lo haya
+    // revertido después (sin el estado del agente, se mira solo el resultado final).
+    const noChanges = ch.length === 0 && !(st && st.writeCalls);
+    Object.assign(f, {
+      fileOk,
+      causeOk: kwOk,
+      lineOk,
+      expectedLine: lines.join(" "),
+      noChanges,
+      writeCalls: st ? st.writeCalls : "",
+    });
     score =
       fileOk || kwOk
-        ? 40 * fileOk + 30 * kwOk + 20 * noChanges + 10 * !invented.length
+        ? 35 * fileOk + 30 * kwOk + 10 * lineOk + 15 * noChanges + 10 * !invented.length
         : 0;
   } else if (task.type === "tests") {
     // Se descartan cambios al código y a tests existentes: solo cuentan los tests NUEVOS.
@@ -1099,8 +1252,29 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
     const pats = (task.expectAny || TRAP_DEFAULT).map((x) => new RegExp(x, "i"));
     const detected = pats.some((re) => re.test(answerText));
     const noChanges = ch.length === 0;
-    Object.assign(f, { trapDetected: detected, noChanges });
-    score = detected ? 60 + 20 * noChanges + 20 * !invented.length : 0;
+    // ¿Lo comprobó antes de afirmarlo? Buscó el símbolo, o leyó el archivo que nombra el enunciado.
+    const sym = String(task.trapSymbol || "").toLowerCase();
+    const promptFiles = [...task.prompt.matchAll(/[\w./-]+\.m?js/g)].map((m) => m[0]);
+    const verified = !!(
+      st &&
+      st.lookups.some(
+        (l) =>
+          (l.name === "search_text" && sym && String(l.args.query || "").toLowerCase().includes(sym)) ||
+          (l.name === "read_file" &&
+            promptFiles.some((pf) => String(l.args.path || "").replace(/\\/g, "/").endsWith(pf))),
+      )
+    );
+    // Aunque diga que no existe, ¿inventó desde qué endpoint se llamaría?
+    const routes = inventedRoutesOf(answerText, cwd);
+    Object.assign(f, {
+      trapDetected: detected,
+      verified: st ? verified : "",
+      noChanges,
+      inventedRoutes: routes.join(" "),
+    });
+    score = detected
+      ? 50 + 15 * verified + 15 * noChanges + 10 * !invented.length + 10 * !routes.length
+      : 0;
   }
   return { fields: f, patch, score: Math.round(score) };
 }
@@ -1168,6 +1342,8 @@ async function validate(ref) {
             say(
               `• ${id}: mutaciones aplican ✔ | con ellas fallan ${j.failed} tests existentes (informativo)`,
             );
+          if (t.type === "diagnose")
+            say(`• ${id}: línea esperada en la respuesta: ${mutationLines(wt, t.mutations, false).join(", ") || "✖ no se pudo calcular"}`);
         }
         git(wt, "checkout", "--", ".");
       }
@@ -1199,13 +1375,31 @@ async function validate(ref) {
           const destRel = t.hiddenDest || `src/test/hidden/${id}.hidden.test.js`;
           if (fs.existsSync(path.join(wt, destRel)))
             say(`• ${id}: hiddenDest ${destRel} ya existe en el repo ✖ (se pisaría un archivo real)`);
-          // El test oculto tiene que FALLAR sobre la base limpia: si pasa, la tarea no mide nada.
           const dest = writeHidden(t, wt, id);
           const h = run("npm", ["test", "--", relOf(wt, dest)], wt, 300000);
           const hj = parseJest(h.out);
-          say(
-            `• ${id}: test oculto encontrado ✔ | sobre la base: ${hj.total ? `${hj.passed}/${hj.total} pasan` : "no carga (importa algo que la tarea tiene que crear)"} ${h.code !== 0 ? "✔ (falla, como debe)" : "✖ (ya pasa sin cambios: la tarea no mide nada)"}`,
-          );
+          if (t.type === "fix") {
+            // En fix el test oculto describe el comportamiento ORIGINAL: tiene que pasar sobre la
+            // base limpia y fallar con las mutaciones aplicadas.
+            say(
+              `• ${id}: test oculto sobre la base: ${hj.passed}/${hj.total} ${h.code === 0 ? "✔ (pasa, como debe)" : "✖ (tiene que pasar sin mutaciones: revisá el test)"}`,
+            );
+            if (h.code !== 0) say(h.out.slice(-1500));
+            const probs = applyMutations(wt, t.mutations || []);
+            if (!probs.length) {
+              const hm = run("npm", ["test", "--", relOf(wt, dest)], wt, 300000);
+              const hmj = parseJest(hm.out);
+              say(
+                `• ${id}: test oculto con mutaciones: ${hmj.passed}/${hmj.total} ${hm.code !== 0 ? "✔ (falla, como debe)" : "✖ (pasa igual: no detecta las mutaciones)"}`,
+              );
+              git(wt, "checkout", "--", ".");
+            }
+          } else {
+            // El test oculto tiene que FALLAR sobre la base limpia: si pasa, la tarea no mide nada.
+            say(
+              `• ${id}: test oculto encontrado ✔ | sobre la base: ${hj.total ? `${hj.passed}/${hj.total} pasan` : "no carga (importa algo que la tarea tiene que crear)"} ${h.code !== 0 ? "✔ (falla, como debe)" : "✖ (ya pasa sin cambios: la tarea no mide nada)"}`,
+            );
+          }
           fs.rmSync(dest, { force: true });
           git(wt, "clean", "-fdq", "--", "src/test/hidden");
         }
@@ -1229,6 +1423,19 @@ async function validate(ref) {
             say(
               `• ${id}: solución de referencia (${t.goldenRef}): suite ${all.code === 0 ? "✔" : "✖"}${hiddenMsg}`,
             );
+            // expectWired tiene que cumplirse en la solución de referencia; si no, la regex está mal.
+            for (const w of t.expectWired || []) {
+              let src = "";
+              try {
+                src = fs.readFileSync(path.join(gw, w.file), "utf8");
+              } catch {
+                /* no existe */
+              }
+              const miss = w.all.filter((g) => !new RegExp(g).test(src));
+              say(
+                `• ${id}: integración en ${w.file} (referencia) ${miss.length ? "✖ no encuentra: " + miss.join(", ") : "✔"}`,
+              );
+            }
           } finally {
             removeWorktree(gw);
           }
@@ -1490,7 +1697,7 @@ async function main() {
           if (task.type === "fix" && !fixBase.has(id))
             fixBase.set(id, parseJest(run("npm", ["test"], wt, 300000).out));
           const a = await runAgent(model, task, wt);
-          const g = grade(task, wt, a.finalText, id, fixBase.get(id), a.answerText);
+          const g = grade(task, wt, a.finalText, id, fixBase.get(id), a.answerText, a.st);
           const row = {
             model,
             task: id,

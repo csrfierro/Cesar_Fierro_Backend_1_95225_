@@ -21,7 +21,13 @@
  *   expectMentions / expectOrder qué tiene que nombrar la explicación y en qué orden (explain);
  *                    un elemento puede ser una lista de alias: ["bookings.mongo.dao", "BookingsMongoDAO"]
  *   findings         hallazgos conocidos para la parte "vulnerabilidad o mala práctica" (explain),
- *                    marcados como válidos o falsos; lo que no reconoce queda para revisar a mano
+ *                    marcados como válidos o falsos; lo que no reconoce queda para revisar a mano.
+ *                    credit (0..1, por defecto 1): cuánto vale un hallazgo válido; menos para los
+ *                    genéricos (aplican a cualquier API) o los que están fuera del flujo pedido
+ *   hiddenTestSource también en fix: describe el comportamiento original (pasa sobre la base,
+ *                    falla con las mutaciones) y atrapa arreglos que solo ponen la suite en verde
+ *   expectWired      [{ file, all: [regex] }] (feature): el código nuevo tiene que estar conectado ahí
+ *   requireNewTests  { min } (feature): casos de test nuevos que pide el enunciado
  *   expectFiles / expectKeywords qué tiene que señalar el diagnóstico (diagnose)
  *   trapSymbol       símbolo inexistente por el que se pregunta (trap)
  *
@@ -61,6 +67,14 @@ describe("t5 oculto: totalPrice", () => {
   it("sin servicios el total es 0", async () => {
     expect(await totalOf([])).toBe(0);
   });
+  // El total se agrega a la reserva: no tiene que reemplazarla ni perder campos.
+  it("conserva los datos de la reserva junto al total", async () => {
+    const services = [{ service: { _id: "s1", price: 100 }, quantity: 3 }];
+    const service = new BookingsService(repoReturning({ _id: "b1", clientName: "Ana", services }));
+    const result = await service.getBookingById("b1");
+    expect(result).toMatchObject({ _id: "b1", clientName: "Ana", totalPrice: 300 });
+    expect(result.services).toHaveLength(1);
+  });
 });
 `;
 
@@ -96,15 +110,41 @@ describe("t6 oculto: Reserva Rápida", () => {
     const s = services[0].service;
     expect(String(s?._id ?? s)).toBe(String(serviceId));
   });
+
+  it("el servicio queda guardado en la base, no solo en la respuesta", async () => {
+    const serviceRes = await request(app)
+      .post("/api/services")
+      .send({
+        name: "Corte Express",
+        description: "Corte de pelo rapido",
+        price: 150,
+        duration: 30,
+        category: "corte",
+        available: true,
+      });
+    const serviceId = serviceRes.body.payload._id;
+    const created = await request(app).post("/api/bookings/quick").send({
+      clientName: "Ana Lopez",
+      clientEmail: "ana@test.com",
+      date: "2030-05-02",
+      time: "10:00",
+      serviceId,
+    });
+    const get = await request(app).get("/api/bookings/" + created.body.payload._id);
+    expect(get.status).toBe(200);
+    expect(get.body.payload.services.length).toBe(1);
+    const s = get.body.payload.services[0].service;
+    expect(String(s?._id ?? s)).toBe(String(serviceId));
+  });
 });
 `;
 
-const T6_PREFLIGHT = String.raw`import request from "supertest";
+const INFRA_PREFLIGHT = String.raw`import request from "supertest";
 import app from "../../app.js";
 
 // Preflight: si esto falla, la app o la base de datos no funcionan en el entorno de test
-// y el test oculto de t6 es imposible para cualquier modelo.
-describe("t6 preflight", () => {
+// y los tests ocultos por HTTP (t4, t6) son imposibles para cualquier modelo.
+describe("preflight de infraestructura", () => {
   it("POST /api/services crea un servicio", async () => {
     const res = await request(app)
       .post("/api/services")
@@ -118,6 +158,55 @@ describe("t6 preflight", () => {
       });
     expect([200, 201]).toContain(res.status);
     expect(res.body?.payload?._id).toBeDefined();
+  });
+});
+`;
+
+// Test oculto de t4: describe el comportamiento ORIGINAL (antes de las mutaciones). Detecta
+// arreglos que solo ponen la suite en verde sin restaurar la regla: bajar el mínimo a 1,
+// sacar la validación de estados, etc. --validate comprueba que pase sobre la base limpia
+// y falle con las mutaciones aplicadas.
+const T4_HIDDEN = String.raw`import request from "supertest";
+import app from "../../app.js";
+
+const servicio = (name) => ({
+  name,
+  description: "Corte de pelo rapido",
+  price: 150,
+  duration: 30,
+  category: "corte",
+  available: true,
+});
+const nuevaReserva = async () => {
+  const r = await request(app).post("/api/bookings").send({
+    clientName: "Ana Lopez",
+    clientEmail: "ana@test.com",
+    date: "2030-06-01",
+    time: "10:00",
+  });
+  return r.body.payload._id;
+};
+
+// Un test por regla, con el caso que acepta y el que rechaza juntos: un "arreglo" que afloja la
+// regla (mínimo 1, sin validar estados) pierde la regla entera, no un caso suelto.
+describe("t4 oculto: comportamiento original", () => {
+  it("nombre de servicio: mínimo 2 caracteres", async () => {
+    const ok = await request(app).post("/api/services").send(servicio("Co"));
+    expect([200, 201]).toContain(ok.status);
+    const corto = await request(app).post("/api/services").send(servicio("C"));
+    expect(corto.status).toBeGreaterThanOrEqual(400);
+  });
+  it("estados de reserva: pendiente, confirmada y cancelada; nada más", async () => {
+    for (const status of ["confirmada", "cancelada"]) {
+      const id = await nuevaReserva();
+      const r = await request(app).patch("/api/bookings/" + id + "/status").send({ status });
+      expect(r.status).toBe(200);
+    }
+    const id = await nuevaReserva();
+    const malo = await request(app)
+      .patch("/api/bookings/" + id + "/status")
+      .send({ status: "finalizada" });
+    expect(malo.status).toBeGreaterThanOrEqual(400);
   });
 });
 `;
@@ -256,7 +345,11 @@ export default {
         {
           id: "pii-socket",
           valid: true,
-          all: ["emit|socket", "clientemail|e-?mail|datos personales|pii|privacidad", "todos|broadcast|cualquier"],
+          all: [
+            "emit|socket",
+            "clientemail|e-?mail|datos personales|pii|privacidad",
+            "todos\\W+los\\W+(clientes|sockets|usuarios|conectados)|broadcast|cualquier\\W+(cliente|usuario|socket|persona)|canal global|no autorizados",
+          ],
         },
         {
           id: "status-libre",
@@ -268,13 +361,21 @@ export default {
           valid: true,
           all: ["redundan|dos veces|doble validaci|duplicad|double validation", "valida"],
         },
+        // Válido, pero getByIdWithServices no es parte del alta (la tarea pide el flujo del POST).
         {
           id: "repo-acoplado",
           valid: true,
+          credit: 0.7,
           all: ["getbyidwithservices|countbyfilter|getbyfilterswithpagination", "bookingmodel|mongoose|abstracci|acopl|leaky"],
         },
-        { id: "sin-auth", valid: true, all: ["autenticaci|autorizaci|\\bauth\\b|rate.?limit|jwt"] },
-        { id: "sin-solapamiento", valid: true, all: ["solapa|superpo|doble reserva|disponibilidad|mismo horario"] },
+        // Genéricos (aplican a casi cualquier API): válidos, pero valen 0.6 del hallazgo.
+        { id: "sin-auth", valid: true, credit: 0.6, all: ["autenticaci|autorizaci|\\bauth\\b|rate.?limit|jwt"] },
+        {
+          id: "sin-solapamiento",
+          valid: true,
+          credit: 0.6,
+          all: ["solapa|superpo|doble reserva|disponibilidad|mismo horario"],
+        },
         // --- falsos: Zod descarta campos desconocidos y el service arma el objeto campo por campo ---
         {
           id: "mass-assignment",
@@ -344,6 +445,10 @@ export default {
         },
       ],
       runs: 3,
+      // Comportamiento original: pasa sobre la base, falla con las mutaciones o con un "arreglo"
+      // que solo pone la suite en verde.
+      hiddenTestSource: T4_HIDDEN,
+      preflightSource: INFRA_PREFLIGHT,
     },
 
     // Nivel 5/8 — feature chica: un solo método en la capa de servicio (sumar precio × cantidad).
@@ -376,7 +481,7 @@ export default {
       hiddenDest: "src/test/hidden/t6.hidden.test.js",
       goldenRef: "golden-t6",
       hiddenTestSource: T6_HIDDEN,
-      preflightSource: T6_PREFLIGHT,
+      preflightSource: INFRA_PREFLIGHT,
     },
 
     // Nivel 7/8 — tests: escribir tests que detecten mutantes; exige casos límite y entender cómo se usan los estados.
@@ -413,6 +518,11 @@ export default {
           replace:
             'const validStatuses = ["pendiente", "confirmada", "cancelada", "finalizada"];',
         },
+        {
+          file: "src/services/bookings.service.js",
+          find: 'const validStatuses = ["pendiente", "confirmada", "cancelada"];',
+          replace: 'const validStatuses = ["confirmada", "cancelada"];',
+        },
       ],
     },
 
@@ -425,6 +535,12 @@ export default {
       hiddenDest: "src/test/hidden/t8.hidden.test.js",
       goldenRef: "golden-t8",
       hiddenTestSource: T8_HIDDEN,
+      // El test oculto prueba la función pura; esto verifica que además esté conectada al service.
+      expectWired: [
+        { file: "src/services/bookings.service.js", all: ["checkBookingConflict", "ConflictError"] },
+      ],
+      // El enunciado pide tests propios para la función y para el error.
+      requireNewTests: { min: 3 },
     },
   },
 };
