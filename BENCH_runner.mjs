@@ -555,7 +555,14 @@ function resolveContextFiles(task, cwd) {
       const re = defRegex(m);
       if (picked.some((f) => re.test(read(f)))) continue;
       const found = all.find((f) => re.test(read(f)));
-      found ? add(found) : unresolved.push(m);
+      if (found) {
+        add(found);
+        continue;
+      }
+      // Sin definición propia (ej.: un alias de import como "import BookingsDAO from ..."):
+      // si el nombre ya aparece en un archivo inyectado, el modelo lo ve igual.
+      const word = new RegExp(`\\b${escRe(m)}\\b`);
+      if (!picked.some((f) => word.test(read(f)))) unresolved.push(m);
     }
   }
   const files = [];
@@ -1088,7 +1095,7 @@ async function validate(ref) {
           const h = run("npm", ["test", "--", relOf(wt, dest)], wt, 300000);
           const hj = parseJest(h.out);
           console.log(
-            `• ${id}: test oculto encontrado ✔ | sobre la base: ${hj.passed}/${hj.total} pasan ${h.code !== 0 ? "✔ (falla, como debe)" : "✖ (ya pasa sin cambios: la tarea no mide nada)"}`,
+            `• ${id}: test oculto encontrado ✔ | sobre la base: ${hj.total ? `${hj.passed}/${hj.total} pasan` : "no carga (importa algo que la tarea tiene que crear)"} ${h.code !== 0 ? "✔ (falla, como debe)" : "✖ (ya pasa sin cambios: la tarea no mide nada)"}`,
           );
           fs.rmSync(dest, { force: true });
           git(wt, "clean", "-fdq", "--", "src/test/hidden");
