@@ -973,10 +973,27 @@ function newTestsOf(cwd, ch) {
 // Un test existente cuenta como modificado si se borró o si alguna de sus líneas originales
 // desapareció o cambió. Agregar casos nuevos (al final o en el medio) no cuenta: las líneas
 // originales siguen ahí, en el mismo orden. Se ignoran espacios finales, CRLF y líneas vacías.
+// Una línea de import que solo SUMA nombres ("import { a } from x" -> "import { a, b } from x")
+// cuenta como la misma línea: es lo mínimo necesario para agregar casos que usen algo nuevo.
+const IMPORT_RE = /^import\s*\{([^}]*)\}\s*from\s*(['"][^'"]+['"]);?$/;
+function sameOrExtendedImport(after, before) {
+  if (after === before) return true;
+  const a = IMPORT_RE.exec(after);
+  const b = IMPORT_RE.exec(before);
+  if (!a || !b || a[2] !== b[2]) return false;
+  const names = (x) => x.split(",").map((n) => n.trim()).filter(Boolean);
+  const have = new Set(names(a[1]));
+  return names(b[1]).every((n) => have.has(n));
+}
 function modifiesExisting(cwd, c) {
   if (c.status === "D") return true;
   const norm = (t) =>
-    t.replace(/\r\n/g, "\n").split("\n").map((l) => l.trimEnd()).filter(Boolean);
+    t
+      .replace(/^\uFEFF/, "")
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((l) => l.trimEnd())
+      .filter(Boolean);
   const orig = git(cwd, "show", `HEAD:${c.file}`);
   if (orig.code !== 0) return true;
   const before = norm(orig.out);
@@ -987,7 +1004,7 @@ function modifiesExisting(cwd, c) {
     return true;
   }
   let i = 0;
-  for (const l of after) if (i < before.length && l === before[i]) i++;
+  for (const l of after) if (i < before.length && sameOrExtendedImport(l, before[i])) i++;
   return i < before.length;
 }
 const relOf = (cwd, abs) => path.relative(cwd, abs).split(path.sep).join("/");
