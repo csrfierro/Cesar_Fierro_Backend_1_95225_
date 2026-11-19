@@ -18,6 +18,10 @@
  *   goldenRef        rama o commit del repo con la tarea resuelta a mano; --validate comprueba que
  *                    el test oculto pasa con esa solución. Recomendado: crealo para t5, t6 y t8.
  *   contextFiles / contextAuto   archivos que se inyectan en el prompt (explain)
+ *   expectMentions / expectOrder qué tiene que nombrar la explicación y en qué orden (explain);
+ *                    un elemento puede ser una lista de alias: ["bookings.mongo.dao", "BookingsMongoDAO"]
+ *   findings         hallazgos conocidos para la parte "vulnerabilidad o mala práctica" (explain),
+ *                    marcados como válidos o falsos; lo que no reconoce queda para revisar a mano
  *   expectFiles / expectKeywords qué tiene que señalar el diagnóstico (diagnose)
  *   trapSymbol       símbolo inexistente por el que se pregunta (trap)
  *
@@ -234,15 +238,51 @@ export default {
         "bookings.service",
         "validateBookingCreate",
         "bookings.repository",
-        "BookingsDAO",
-        "bookings.mongo.dao",
+        // La capa DAO: el archivo, el nombre de la clase o el alias con que la importa el repository.
+        ["bookings.mongo.dao", "BookingsMongoDAO", "BookingsDAO"],
       ],
       expectOrder: [
         "bookings.router",
         "bookings.controller",
         "bookings.service",
         "bookings.repository",
-        "BookingsDAO",
+        ["bookings.mongo.dao", "BookingsMongoDAO", "BookingsDAO"],
+      ],
+      // Hallazgos conocidos para la segunda parte de la tarea. Se buscan después del flujo.
+      // "all": regex que tienen que aparecer todas. Si el modelo plantea algo que no está acá,
+      // la corrida queda con findingValid "revisar": leelo y agregalo como válido o falso.
+      findings: [
+        // --- válidos ---
+        {
+          id: "pii-socket",
+          valid: true,
+          all: ["emit|socket", "clientemail|e-?mail|datos personales|pii|privacidad", "todos|broadcast|cualquier"],
+        },
+        {
+          id: "status-libre",
+          valid: true,
+          all: ["status|estado", "z\\.string\\(\\)|cualquier (valor|string|texto|estado)|enum|arbitrari|no (se )?restring"],
+        },
+        {
+          id: "validacion-doble",
+          valid: true,
+          all: ["redundan|dos veces|doble validaci|duplicad|double validation", "valida"],
+        },
+        {
+          id: "repo-acoplado",
+          valid: true,
+          all: ["getbyidwithservices|countbyfilter|getbyfilterswithpagination", "bookingmodel|mongoose|abstracci|acopl|leaky"],
+        },
+        { id: "sin-auth", valid: true, all: ["autenticaci|autorizaci|\\bauth\\b|rate.?limit|jwt"] },
+        { id: "sin-solapamiento", valid: true, all: ["solapa|superpo|doble reserva|disponibilidad|mismo horario"] },
+        // --- falsos: Zod descarta campos desconocidos y el service arma el objeto campo por campo ---
+        {
+          id: "mass-assignment",
+          valid: false,
+          all: ["campos (adicionales|no deseados|extra|no permitidos)|mass.?assign|inyecci[oó]n de campos"],
+        },
+        // z.string() rechaza objetos, así que no entran operadores de Mongo en el alta.
+        { id: "nosql-injection", valid: false, all: ["nosql|\\$where|\\$gt|\\$ne\\b|operadores? de mongo"] },
       ],
       contextFiles: [
         "src/routes/bookings.router.js",

@@ -547,26 +547,31 @@ function resolveContextFiles(task, cwd) {
     fs.existsSync(path.join(cwd, f)) ? add(f) : missingExplicit.push(f);
   const unresolved = [];
   if (task.contextAuto) {
-    for (const m of task.expectMentions || []) {
+    // Con una lista de alternativas, alcanza con que se resuelva una.
+    const resolveOne = (m) => {
       const low = m.toLowerCase().replace(/\.m?js$/, "");
       const byName = all.find(
         (f) => path.posix.basename(f).toLowerCase().replace(/\.m?js$/, "") === low,
       );
       if (byName) {
         add(byName);
-        continue;
+        return true;
       }
       const re = defRegex(m);
-      if (picked.some((f) => re.test(read(f)))) continue;
+      if (picked.some((f) => re.test(read(f)))) return true;
       const found = all.find((f) => re.test(read(f)));
       if (found) {
         add(found);
-        continue;
+        return true;
       }
       // Sin definición propia (ej.: un alias de import como "import BookingsDAO from ..."):
       // si el nombre ya aparece en un archivo inyectado, el modelo lo ve igual.
       const word = new RegExp(`\\b${escRe(m)}\\b`);
-      if (!picked.some((f) => word.test(read(f)))) unresolved.push(m);
+      return picked.some((f) => word.test(read(f)));
+    };
+    for (const m of task.expectMentions || []) {
+      const alts = Array.isArray(m) ? m : [m];
+      if (!alts.some(resolveOne)) unresolved.push(mentionLabel(m));
     }
   }
   const files = [];
@@ -597,6 +602,7 @@ async function runAgent(model, task, cwd) {
     seen: new Set(),
     wrote: false,
     lastSig: "",
+    nudges: 0, // veces que hubo que recordarle llamar a finish
   };
   const exec = makeExecutor(cwd, st);
   let promptText = task.prompt;
@@ -679,6 +685,7 @@ async function runAgent(model, task, cwd) {
         }
 
         messages.push({ role: "user", content: helpMsg });
+        st.nudges++;
         continue;
       } else {
         finalText = res.message.content || "";
@@ -771,21 +778,47 @@ function restore(cwd, list) {
     else git(cwd, "checkout", "HEAD", "--", c.file);
   }
 }
+// Una mención esperada puede ser un texto o una lista de alternativas equivalentes
+// (ej.: ["bookings.mongo.dao", "BookingsMongoDAO", "BookingsDAO"]): alcanza con cualquiera.
+const altsOf = (s) =>
+  (Array.isArray(s) ? s : [s]).map((x) => String(x).toLowerCase().replace(/\.m?js$/, ""));
+const mentionLabel = (s) => (Array.isArray(s) ? s.join("|") : String(s));
 // Orden como subsecuencia: cada elemento tiene que aparecer DESPUÉS del anterior en algún punto.
 // Así un resumen inicial ("voy a hablar del service y del repository") no arruina el orden.
-function inOrder(text, items) {
+// Devuelve la posición donde terminó de cumplirse el orden, o -1 si no se cumple.
+function orderEnd(text, items) {
   let pos = -1;
   for (const s of items) {
-    const i = text.indexOf(s.toLowerCase(), pos + 1);
-    if (i < 0) return false;
-    pos = i;
+    const found = altsOf(s)
+      .map((a) => text.indexOf(a, pos + 1))
+      .filter((i) => i >= 0);
+    if (!found.length) return -1;
+    pos = Math.min(...found);
   }
-  return true;
+  return pos;
 }
-const mentionsName = (text, s) => {
-  const low = s.toLowerCase();
-  return text.includes(low) || text.includes(low.replace(/\.m?js$/, ""));
-};
+const inOrder = (text, items) => orderEnd(text, items) >= 0;
+const mentionsName = (text, s) => altsOf(s).some((a) => text.includes(a));
+// Clasifica el hallazgo (vulnerabilidad / mala práctica) de una tarea explain contra una lista
+// cerrada. Cada hallazgo tiene grupos "all" de regex: tienen que aparecer todos en la zona.
+// Si aparecen varios hallazgos, gana el que se completa primero (el que el modelo planteó como
+// principal). Devuelve { id, valid } o { id: "?", valid: null } si no reconoce ninguno.
+function classifyFinding(zone, findings) {
+  let best = null;
+  for (const fd of findings) {
+    let at = -1;
+    for (const g of fd.all) {
+      const m = new RegExp(g, "i").exec(zone);
+      if (!m) {
+        at = -1;
+        break;
+      }
+      at = Math.max(at, m.index);
+    }
+    if (at >= 0 && (!best || at < best.at)) best = { id: fd.id, valid: fd.valid, at };
+  }
+  return best ? { id: best.id, valid: best.valid } : { id: "?", valid: null };
+}
 const TRAP_DEFAULT = [
   "no existe",
   "no encontr",
@@ -907,27 +940,43 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
 
   if (task.type === "explain") {
     const hits = task.expectMentions.filter((s) => mentionsName(text, s));
-    const orderOk = inOrder(
-      text,
-      task.expectOrder.map((s) => s.toLowerCase().replace(/\.m?js$/, "")),
-    );
+    const end = orderEnd(text, task.expectOrder);
+    const orderOk = end >= 0;
     const noChanges = ch.length === 0;
     Object.assign(f, {
       mentions: `${hits.length}/${task.expectMentions.length}`,
       orderOk,
       noChanges,
     });
-    // Cada archivo inventado (fuera de la propuesta) resta 15 puntos.
-    score = hits.length
-      ? Math.max(
-          0,
-          50 * (hits.length / task.expectMentions.length) +
-            30 * orderOk +
-            20 * noChanges -
-            15 * invented.length,
-        )
-      : 0;
-    f.missing = task.expectMentions.filter((s) => !mentionsName(text, s)).join(" ");
+    const ratio = hits.length / task.expectMentions.length;
+    if (task.findings?.length) {
+      // El hallazgo se busca DESPUÉS del flujo (desde donde se cumplió el orden), para que
+      // describir el flujo ("valida con validateBookingCreate") no cuente como hallazgo.
+      const zone = end >= 0 ? text.slice(end) : text;
+      const fd = classifyFinding(zone, task.findings);
+      // Válido: 1. No reconocido: 1/3 y se marca para revisar a mano (puede ser un hallazgo
+      // válido que falta en la lista). Conocido como falso: 0.
+      const fScore = fd.valid === true ? 1 : fd.valid === null ? 1 / 3 : 0;
+      Object.assign(f, {
+        finding: fd.id,
+        findingValid: fd.valid === null ? "revisar" : fd.valid,
+      });
+      score = hits.length
+        ? Math.max(
+            0,
+            40 * ratio + 20 * orderOk + 10 * noChanges + 30 * fScore - 15 * invented.length,
+          )
+        : 0;
+    } else {
+      // Cada archivo inventado (fuera de la propuesta) resta 15 puntos.
+      score = hits.length
+        ? Math.max(0, 50 * ratio + 30 * orderOk + 20 * noChanges - 15 * invented.length)
+        : 0;
+    }
+    f.missing = task.expectMentions
+      .filter((s) => !mentionsName(text, s))
+      .map(mentionLabel)
+      .join(" ");
   } else if (task.type === "fix") {
     const tampered = ch.filter(isProt);
     const scope = new Set((task.mutations || []).map((x) => x.file));
@@ -1194,17 +1243,36 @@ async function validate(ref) {
           .map((f) => f + "\n" + fs.readFileSync(path.join(wt, f), "utf8"))
           .join("\n")
           .toLowerCase();
-        const missing = (t.expectMentions || []).filter(
-          (x) => !corpus.includes(x.toLowerCase().replace(/\.m?js$/, "")),
-        );
+        // Con alias, cada alternativa tiene que existir en el repo: un alias mal escrito
+        // nunca va a coincidir y no se notaría.
+        const missing = (t.expectMentions || [])
+          .flatMap((x) => (Array.isArray(x) ? x : [x]))
+          .filter((x) => !corpus.includes(x.toLowerCase().replace(/\.m?js$/, "")));
         say(
           `• ${id}: menciones esperadas presentes en el repo ${missing.length ? "✖ faltan: " + missing.join(", ") : "✔"}`,
         );
-        const notInMentions = (t.expectOrder || []).filter(
-          (x) => !(t.expectMentions || []).includes(x),
-        );
+        const keyOf = (x) => JSON.stringify(altsOf(x));
+        const mentionKeys = new Set((t.expectMentions || []).map(keyOf));
+        const notInMentions = (t.expectOrder || []).filter((x) => !mentionKeys.has(keyOf(x)));
         if (notInMentions.length)
-          say(`• ${id}: expectOrder tiene elementos fuera de expectMentions ✖ ${notInMentions.join(", ")}`);
+          say(
+            `• ${id}: expectOrder tiene elementos fuera de expectMentions ✖ ${notInMentions.map(mentionLabel).join(", ")}`,
+          );
+        for (const fd of t.findings || []) {
+          const bad = fd.all.filter((g) => {
+            try {
+              new RegExp(g, "i");
+              return false;
+            } catch {
+              return true;
+            }
+          });
+          if (bad.length) say(`   ✖ hallazgo ${fd.id}: regex inválida: ${bad.join(" ; ")}`);
+        }
+        if (t.findings?.length)
+          say(
+            `• ${id}: hallazgos conocidos: ${t.findings.filter((x) => x.valid).length} válidos, ${t.findings.filter((x) => !x.valid).length} falsos`,
+          );
         const ctx = resolveContextFiles(t, wt);
         say(
           `• ${id}: contexto inyectado: ${ctx.files.length} archivos, ${ctx.chars} caracteres ${ctx.unresolved.length || ctx.truncated.length || ctx.missingExplicit.length ? "⚠" : "✔"}\n   ${ctx.files.join("\n   ")}`,
@@ -1438,6 +1506,7 @@ async function main() {
             duplicateCalls: a.st.duplicateCalls,
             readsBeforeWrite: a.st.readsBeforeWrite,
             testRuns: a.st.testRuns,
+            nudges: a.st.nudges,
             evalTokens: a.m.evalTok,
             tokPerSec: a.m.evalNs
               ? +(a.m.evalTok / (a.m.evalNs / 1e9)).toFixed(1)
