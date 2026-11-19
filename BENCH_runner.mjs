@@ -2,11 +2,24 @@
 /*
  * Benchmark automático de modelos de Ollama como agentes de código sobre un proyecto Node.
  *
- *   node BENCH_runner.mjs --repo "C:\ruta\al\proyecto"            corre todo
- *   node BENCH_runner.mjs --repo "..." --validate                 verifica la config sin llamar a modelos
- *   node BENCH_runner.mjs --repo "..." --models qwen3.6:35b-a3b --tasks t1,t2 --runs 3
- *   (por defecto 1 pasada por tarea; --runs N pisa lo que diga la config)
- *   node BENCH_runner.mjs --repo "..." --config otra_config.mjs   (también acepta .json)
+ * UBICACIÓN: BENCH_runner.mjs y BENCH_config.mjs van en la raíz del proyecto (donde está .git).
+ * Los comandos se corren desde esa carpeta; sin --repo, el proyecto es la carpeta actual.
+ * Los resultados quedan en BENCH_results/: agregalo al .gitignore.
+ *
+ * Comandos más usados:
+ *   node BENCH_runner.mjs --validate                       1) verificar la config (no llama a modelos)
+ *   node BENCH_runner.mjs                                  2) correr todo: todos los modelos y tareas, 1 pasada
+ *   node BENCH_runner.mjs --runs 3                         3) ranking más confiable: 3 pasadas por tarea
+ *   node BENCH_runner.mjs --models qwen3.6:35b-a3b         4) un solo modelo (varios: separados por coma)
+ *   node BENCH_runner.mjs --tasks t1,t4                    5) solo algunas tareas
+ *   node BENCH_runner.mjs --models qwen3.6:35b-a3b,bonsai-2:27b --tasks t8 --runs 3   (se pueden combinar)
+ *
+ * Otras opciones:
+ *   --think true|false        fuerza el modo "thinking" de los modelos que lo soportan
+ *   --url http://host:11434   Ollama en otra dirección
+ *   --config otra.mjs         otra configuración (también acepta .json)
+ *   --repo "C:\ruta\al\proyecto"   si corrés el script desde otra carpeta
+ * Pasadas: 1 por defecto; --runs N pisa lo que diga la config.
  *
  * Archivos del benchmark:
  *   BENCH_runner.mjs   este script
