@@ -463,6 +463,7 @@ function makeExecutor(cwd, st) {
 
 /* ---------------- cliente de Ollama (streaming para evitar timeouts) ---------------- */
 async function chat(model, messages, tools, signal) {
+  const { think: modelThink, ...modelOpts } = optionsFor(model);
   const payload = {
     model,
     messages,
@@ -472,12 +473,14 @@ async function chat(model, messages, tools, signal) {
       num_ctx: CTX,
       temperature: cfg.temperature ?? 0.2,
       ...(MAX_TOKENS_STEP ? { num_predict: MAX_TOKENS_STEP } : {}),
-      ...optionsFor(model),
+      ...modelOpts,
       seed: runSeed,
     },
   };
   if (tools) payload.tools = tools;
-  if (THINK !== null) payload.think = THINK;
+  // "think" no es una opción de muestreo: va en el pedido. modelOptions puede fijarlo por modelo.
+  if (modelThink !== undefined) payload.think = modelThink;
+  else if (THINK !== null) payload.think = THINK;
   const r = await fetch(`${OLLAMA}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -638,6 +641,7 @@ async function runAgent(model, task, cwd) {
     wrote: false,
     lastSig: "",
     nudges: 0, // veces que hubo que recordarle llamar a finish
+    cutNudges: 0, // de esos, cuántos fueron por un paso cortado por largo
     lookups: [], // lecturas y búsquedas hechas: { name, args }
     writeCalls: 0, // intentos de escritura (aunque fallen o se reviertan después)
   };
@@ -712,8 +716,16 @@ async function runAgent(model, task, cwd) {
       if (m.steps < MAX_STEPS - 1 && deadline - Date.now() > 120000) {
         let helpMsg = "No has llamado a la herramienta finish. ";
 
-        // Ayuda específica según el tipo de tarea
-        if (task.type === "fix") {
+        // Paso cortado por largo (tope de tokens o contexto): el razonamiento de ese paso no
+        // vuelve en el historial, así que repensar todo desde cero lo condena a cortarse otra
+        // vez. Hay que empujarlo a actuar, no a terminar.
+        if (s.done_reason === "length") {
+          helpMsg =
+            "Tu respuesta se cortó por larga antes de que llamaras a una herramienta, y ese razonamiento se perdió. " +
+            "No vuelvas a planificar todo desde cero: hacé ahora la próxima acción concreta con una herramienta " +
+            "(crear o editar un archivo, leer uno puntual o correr los tests) y avanzá de a un paso.";
+          st.cutNudges++;
+        } else if (task.type === "fix") {
           helpMsg +=
             "Recordá que podés usar la herramienta run_tests para verificar si tus cambios hacen pasar los tests. Si ya los corriste y pasan, llamá a finish con tu resumen.";
         } else if (task.type === "feature" || task.type === "tests") {
@@ -1771,6 +1783,7 @@ async function main() {
             readsBeforeWrite: a.st.readsBeforeWrite,
             testRuns: a.st.testRuns,
             nudges: a.st.nudges,
+            cutNudges: a.st.cutNudges,
             evalTokens: a.m.evalTok,
             tokPerSec: a.m.evalNs
               ? +(a.m.evalTok / (a.m.evalNs / 1e9)).toFixed(1)

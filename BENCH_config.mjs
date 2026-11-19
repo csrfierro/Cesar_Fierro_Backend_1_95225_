@@ -310,6 +310,8 @@ export default {
   // Muestreo recomendado por la ficha de cada modelo; pisa "temperature" para los que coinciden
   // (alcanza con una parte del nombre). Los modelos de razonamiento con temperatura baja suelen
   // repetir el mismo razonamiento en bucle hasta llenar el contexto.
+  // También acepta think: true/false por modelo (pisa "think" general), para probar un modelo de
+  // razonamiento sin razonamiento.
   modelOptions: {
     // Ficha de Ornith-1.5-9B, "para tareas de código precisas".
     ornith: {
