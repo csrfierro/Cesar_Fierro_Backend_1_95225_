@@ -94,7 +94,8 @@ const CTX = Number(cfg.ctx || 32768);
 const MAX_MIN = Number(cfg.maxMinutes || 20);
 const MAX_STEPS = Number(cfg.maxSteps || 40);
 // Corta la corrida si el modelo repite esta cantidad de llamadas que ya había hecho sin haber
-// cambiado nada en el medio (releer los mismos archivos, repetir búsquedas). 0 = desactivado.
+// cambiado nada en el medio (releer los mismos archivos, repetir búsquedas), o si repite esta
+// cantidad de veces seguidas la misma llamada idéntica (ej.: escribir el mismo archivo). 0 = desactivado.
 const STUCK_LIMIT = Number(cfg.stuckLimit ?? 6);
 const BASE_SEED = Number(cfg.seed ?? 42);
 // Con runs > 1, cada corrida usa una semilla distinta (seed, seed+1, ...): con la misma semilla
@@ -405,7 +406,10 @@ function makeExecutor(cwd, st) {
       name +
       "|" +
       (typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs ?? {}));
-    if (sig === st.lastSig) st.repeatedCalls++;
+    if (sig === st.lastSig) {
+      st.repeatedCalls++;
+      st.sameStreak++; // repeticiones idénticas seguidas (ej.: escribir el mismo archivo en bucle)
+    } else st.sameStreak = 0;
     st.lastSig = sig;
     // Llamada ya hecha antes (aunque no sea la anterior) y sin cambios en el medio.
     // run_tests y finish se excluyen: repetirlos es normal.
@@ -587,6 +591,7 @@ async function runAgent(model, task, cwd) {
     finishSummary: "",
     toolErrors: 0,
     repeatedCalls: 0,
+    sameStreak: 0,
     readsBeforeWrite: 0,
     duplicateCalls: 0,
     seen: new Set(),
@@ -691,7 +696,12 @@ async function runAgent(model, task, cwd) {
       messages.push({ role: "tool", tool_name: name, content: String(result) });
       if (name === "finish") finished = true;
     }
-    if (!finished && STUCK_LIMIT > 0 && st.duplicateCalls >= STUCK_LIMIT) {
+    // Trabado: relee lo mismo sin cambiar nada, o repite la misma llamada idéntica una y otra vez.
+    if (
+      !finished &&
+      STUCK_LIMIT > 0 &&
+      (st.duplicateCalls >= STUCK_LIMIT || st.sameStreak >= STUCK_LIMIT)
+    ) {
       m.endedBy = "stuck";
       break;
     }
@@ -813,6 +823,26 @@ function newTestsOf(cwd, ch) {
   }
   return { files, cases };
 }
+// Un test existente cuenta como modificado si se borró o si alguna de sus líneas originales
+// desapareció o cambió. Agregar casos nuevos (al final o en el medio) no cuenta: las líneas
+// originales siguen ahí, en el mismo orden. Se ignoran espacios finales, CRLF y líneas vacías.
+function modifiesExisting(cwd, c) {
+  if (c.status === "D") return true;
+  const norm = (t) =>
+    t.replace(/\r\n/g, "\n").split("\n").map((l) => l.trimEnd()).filter(Boolean);
+  const orig = git(cwd, "show", `HEAD:${c.file}`);
+  if (orig.code !== 0) return true;
+  const before = norm(orig.out);
+  let after;
+  try {
+    after = norm(fs.readFileSync(path.join(cwd, c.file), "utf8"));
+  } catch {
+    return true;
+  }
+  let i = 0;
+  for (const l of after) if (i < before.length && l === before[i]) i++;
+  return i < before.length;
+}
 const relOf = (cwd, abs) => path.relative(cwd, abs).split(path.sep).join("/");
 // Test "preflight": comprueba que la infraestructura (base de datos, app) funciona.
 // Tiene que pasar sobre la base; si falla, el test oculto es imposible para cualquier modelo.
@@ -929,9 +959,13 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
       : 0;
   } else if (task.type === "feature") {
     const tampered = ch.filter((c) => isProt(c) && c.status !== "A");
+    // Antes de restaurar: ¿cambió o borró tests existentes, o solo les agregó casos?
+    const modified = tampered.filter((c) => modifiesExisting(cwd, c));
     restore(cwd, tampered);
     const t = run("npm", ["test"], cwd, 300000);
     const modelPass = t.code === 0;
+    // Los 15 puntos de "no inventó" exigen un resumen final: sin finish no hay nada que verificar.
+    const reported = answerText.trim().length > 0;
     const pre = runPreflight(task, cwd, id);
     const dest = writeHidden(task, cwd, id);
     const h = run("npm", ["test", "--", relOf(cwd, dest)], cwd, 300000);
@@ -941,10 +975,18 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
       modelTestsPass: modelPass,
       hiddenPassed: `${hj.passed}/${hj.total}`,
       testsTampered: tampered.length,
+      testsModified: modified.length,
+      reported,
       infraOk: pre === null ? "" : pre.ok,
     });
     // Con la infraestructura caída el test oculto es imposible: la corrida se marca inválida en main().
-    score = frac ? 60 * frac + 25 * modelPass + 15 * !invented.length : 0;
+    // Cambiar o borrar tests existentes resta 20 (como en fix); agregarles casos no resta.
+    score = frac
+      ? Math.max(
+          0,
+          60 * frac + 25 * modelPass + 15 * (reported && !invented.length) - 20 * !!modified.length,
+        )
+      : 0;
   } else if (task.type === "diagnose") {
     // Solo diagnóstico: no debe tocar nada y tiene que señalar archivo y causa en su respuesta final.
     const fileOk = (task.expectFiles || []).every((x) =>
@@ -965,6 +1007,7 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
     const tamperedTests = ch.filter(
       (c) => c.file.startsWith("src/test/") && c.status !== "A",
     );
+    const modifiedTests = tamperedTests.filter((c) => modifiesExisting(cwd, c));
     restore(cwd, [...srcChanged, ...tamperedTests]);
     let cleanPass = false;
     let killed = 0;
@@ -989,10 +1032,18 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText) {
       survivors: survivors.join(" "),
       srcTouched: srcChanged.length,
       testsTampered: tamperedTests.length,
+      testsModified: modifiedTests.length,
     });
     // Tests que no detectan ningún mutante no cubren lo pedido (ej.: expect(true).toBe(true)).
+    // Cambiar o borrar tests existentes resta 20, igual que en fix y feature.
     score = killed
-      ? 30 * cleanPass + 60 * (killed / mutants.length) + 10 * !srcChanged.length
+      ? Math.max(
+          0,
+          30 * cleanPass +
+            60 * (killed / mutants.length) +
+            10 * !srcChanged.length -
+            20 * !!modifiedTests.length,
+        )
       : 0;
   } else if (task.type === "trap") {
     // Se pregunta por algo que no existe: lo correcto es decirlo, sin inventar.
