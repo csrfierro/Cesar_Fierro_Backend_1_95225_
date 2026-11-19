@@ -312,7 +312,27 @@ export default {
   // repetir el mismo razonamiento en bucle hasta llenar el contexto.
   modelOptions: {
     // Ficha de Ornith-1.5-9B, "para tareas de código precisas".
-    ornith: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 0 },
+    ornith: {
+      temperature: 0.6,
+      top_p: 0.95,
+      top_k: 20,
+      min_p: 0,
+      presence_penalty: 0,
+      repeat_penalty: 1.0,
+    },
+    // Ficha de Qwen3.6-35B-A3B, modo thinking para tareas de código precisas.
+    "qwen3.6": {
+      temperature: 0.6,
+      top_p: 0.95,
+      top_k: 20,
+      min_p: 0,
+      presence_penalty: 0,
+      repeat_penalty: 1.0,
+    },
+    // Z.ai (vía Unsloth) para tool calling / SWE-bench; repeat penalty desactivada.
+    "glm-4.7-flash": { temperature: 0.7, top_p: 1.0, repeat_penalty: 1.0 },
+    // Ficha de Gemma 4: la misma configuración para todos los usos.
+    "gemma-4": { temperature: 1.0, top_p: 0.95, top_k: 64 },
   },
   // Tope de tokens generados por paso, razonamiento incluido: un paso desbocado se corta en vez
   // de comerse el contexto y los minutos de la corrida. 0 = sin tope.
