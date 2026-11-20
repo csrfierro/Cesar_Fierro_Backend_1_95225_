@@ -497,7 +497,9 @@ export default {
   // Tope de tokens generados por paso, razonamiento incluido: un paso desbocado se corta en vez
   // de comerse el contexto y los minutos de la corrida. 0 = sin tope.
   maxTokensPerStep: 16384,
-  seed: 42,
+  // Semilla de la primera corrida de cada tanda: "random" (al azar, se anota en el CSV) o un
+  // número fijo. --seed en la línea de comandos pisa este valor.
+  seed: "random",
   think: null,
   maxMinutes: 20,
   maxSteps: 40,

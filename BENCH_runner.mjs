@@ -17,8 +17,9 @@
  * Otras opciones:
  *   --agents                  crea/actualiza en Ollama los modelos "<clave>-agent" con el muestreo de
  *                             modelOptions, ctx y maxTokensPerStep (para usarlos en Cline); no corre tareas
- *   --seed N                  semilla de la primera corrida (las siguientes usan N+1, N+2...);
- *                             sirve para sumar corridas nuevas sin repetir semillas ya usadas
+ *   --seed N|random           semilla de la primera corrida (las siguientes usan N+1, N+2...).
+ *                             Por defecto, al azar (queda anotada en el encabezado y en el CSV);
+ *                             fijala para repetir una corrida o comparar dos configuraciones
  *   --think true|false        fuerza el modo "thinking" de los modelos que lo soportan
  *   --url http://host:11434   Ollama en otra dirección
  *   --config otra.mjs         otra configuración (también acepta .json)
@@ -111,8 +112,13 @@ const MAX_STEPS = Number(cfg.maxSteps || 40);
 // cambiado nada en el medio (releer los mismos archivos, repetir búsquedas), o si repite esta
 // cantidad de veces seguidas la misma llamada idéntica (ej.: escribir el mismo archivo). 0 = desactivado.
 const STUCK_LIMIT = Number(cfg.stuckLimit ?? 6);
-// --seed pisa la de la config: para sumar corridas nuevas sin repetir las semillas ya usadas.
-const BASE_SEED = Number(args.seed ?? cfg.seed ?? 42);
+// Semilla de la primera corrida de la tanda. Por defecto, al azar (como en el uso real: nunca se
+// repite por olvido); queda anotada en el encabezado y en el CSV para poder reproducir cualquier
+// corrida con --seed. --seed N (o un número en la config) la fija: útil para comparar dos
+// configuraciones con las mismas tiradas, o para repetir una corrida puntual.
+const SEED_SETTING = String(args.seed ?? cfg.seed ?? "random").trim().toLowerCase();
+const SEED_IS_RANDOM = SEED_SETTING === "random";
+const BASE_SEED = SEED_IS_RANDOM ? 1 + Math.floor(Math.random() * 999999) : Number(SEED_SETTING);
 // Con runs > 1, cada corrida usa una semilla distinta (seed, seed+1, ...): con la misma semilla
 // las corridas serían casi idénticas y el promedio no mediría variabilidad real.
 let runSeed = BASE_SEED;
@@ -2008,6 +2014,8 @@ async function syncAgents() {
 
 /* ---------------- principal ---------------- */
 async function main() {
+  if (!SEED_IS_RANDOM && !Number.isInteger(BASE_SEED))
+    die(`--seed tiene que ser un número entero o "random" (recibí: ${SEED_SETTING}).`);
   if (args.agents) return syncAgents();
   if (!fs.existsSync(path.join(REPO, ".git")))
     die(
@@ -2036,6 +2044,9 @@ async function main() {
   fs.mkdirSync(outDir, { recursive: true });
   console.log(
     `Commit base: ${ref.slice(0, 8)} | pasadas ${CLI_RUNS ? CLI_RUNS + " (--runs)" : RUNS} | ctx ${CTX} | think ${THINK === null ? "por defecto" : THINK} | máx ${MAX_MIN} min / ${MAX_STEPS} pasos`,
+  );
+  console.log(
+    `Semilla inicial: ${BASE_SEED} (${SEED_IS_RANDOM ? "al azar; para repetir esta tanda: --seed " + BASE_SEED : "fija"})`,
   );
   const benchStart = new Date();
   console.log(`Resultados en: ${outDir}`);
