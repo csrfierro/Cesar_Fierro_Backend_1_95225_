@@ -304,7 +304,9 @@ export default {
   // al más grande. Para fijar una lista, poné un array: ["bonsai-2:27b", "qwen3.6:35b-a3b"].
   models: "auto",
   // Modelos a ignorar en modo auto (alcanza con una parte del nombre).
-  excludeModels: [],
+  // Los "-agent" (ornith-agent, qwen-agent, ...) son copias de los mismos modelos con otro muestreo
+  // para Cline: el benchmark ya aplica el suyo, así que correrlos duplicaría las corridas.
+  excludeModels: ["-agent"],
   ctx: 32768,
   temperature: 0.2,
   // Muestreo recomendado por la ficha de cada modelo; pisa "temperature" para los que coinciden

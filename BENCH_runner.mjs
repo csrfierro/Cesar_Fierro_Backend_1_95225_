@@ -15,6 +15,8 @@
  *   node BENCH_runner.mjs --models qwen3.6:35b-a3b,bonsai-2:27b --tasks t8 --runs 3   (se pueden combinar)
  *
  * Otras opciones:
+ *   --agents                  crea/actualiza en Ollama los modelos "<clave>-agent" con el muestreo de
+ *                             modelOptions, ctx y maxTokensPerStep (para usarlos en Cline); no corre tareas
  *   --think true|false        fuerza el modo "thinking" de los modelos que lo soportan
  *   --url http://host:11434   Ollama en otra dirección
  *   --config otra.mjs         otra configuración (también acepta .json)
@@ -1694,8 +1696,65 @@ async function resolveModels() {
   return picked.map((m) => m.name);
 }
 
+/* ---------------- modelos "-agent" para Cline u otras herramientas ---------------- */
+// Crea (o actualiza) en Ollama una copia de cada modelo con el muestreo de modelOptions, el
+// contexto (ctx) y el tope por paso (maxTokensPerStep) de esta config. Así la config es la única
+// fuente: se edita acá y se vuelve a correr --agents. El nombre es "<clave>-agent".
+async function syncAgents() {
+  const entries = Object.entries(cfg.modelOptions || {});
+  if (!entries.length) die("No hay modelOptions en la config: no hay nada que crear.");
+  let tags;
+  try {
+    tags = (await (await fetch(`${OLLAMA}/api/tags`)).json()).models || [];
+  } catch {
+    die(`No pude consultar Ollama en ${OLLAMA}. ¿Está abierto?`);
+  }
+  const installed = tags.map((t) => t.name || t.model).filter((n) => !/-agent(:|$)/i.test(n));
+  console.log("Creando modelos -agent desde modelOptions:\n");
+  for (const [key, opts] of entries) {
+    const name = `${key.toLowerCase()}-agent`;
+    const bases = installed.filter((n) => n.toLowerCase().includes(key.toLowerCase()));
+    if (bases.length !== 1) {
+      console.log(
+        `   ✖ ${name}: la clave "${key}" coincide con ${bases.length ? bases.join(", ") : "ningún modelo instalado"}. ` +
+          (bases.length ? "Hacé la clave más específica." : "¿Está bajado?"),
+      );
+      continue;
+    }
+    const { think, ...sampling } = opts; // think no es un parámetro del modelo
+    const parameters = {
+      ...sampling,
+      num_ctx: CTX,
+      ...(MAX_TOKENS_STEP ? { num_predict: MAX_TOKENS_STEP } : {}),
+    };
+    try {
+      const r = await fetch(`${OLLAMA}/api/create`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: name, from: bases[0], parameters, stream: false }),
+      });
+      const body = await r.text();
+      if (!r.ok) throw new Error(body.slice(0, 300));
+      console.log(`   ✔ ${name}  ←  ${bases[0]}`);
+      console.log(
+        `     ${Object.entries(parameters)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(" ")}`,
+      );
+    } catch (e) {
+      console.log(`   ✖ ${name}: Ollama rechazó la creación: ${e.message}`);
+    }
+  }
+  console.log(
+    "\nListo. En Cline elegí el modelo -agent y poné Model Context Window = " +
+      CTX +
+      ". Si cambiás modelOptions, ctx o maxTokensPerStep, volvé a correr --agents.",
+  );
+}
+
 /* ---------------- principal ---------------- */
 async function main() {
+  if (args.agents) return syncAgents();
   if (!fs.existsSync(path.join(REPO, ".git")))
     die(
       `"${REPO}" no es un repositorio git. Usá --repo con la ruta del proyecto.`,
