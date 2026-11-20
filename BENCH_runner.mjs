@@ -99,10 +99,15 @@ const CTX = Number(cfg.ctx || 32768);
 // Muestreo recomendado por cada fabricante: modelOptions es { "parte del nombre": { opciones } }.
 // Los modelos de razonamiento con temperatura baja tienden a repetir el mismo razonamiento en
 // bucle; por eso cada uno corre con lo que recomienda su ficha.
-const optionsFor = (model) =>
+const rawOptionsFor = (model) =>
   Object.entries(cfg.modelOptions || {})
     .filter(([k]) => model.toLowerCase().includes(k.toLowerCase()))
     .reduce((acc, [, v]) => ({ ...acc, ...v }), {});
+// agentName solo lo usa --agents (nombre de la copia para Cline); no se manda a Ollama.
+const optionsFor = (model) => {
+  const { agentName, ...o } = rawOptionsFor(model);
+  return o;
+};
 // Tope de tokens generados por paso (incluye el razonamiento): corta un paso desbocado antes de
 // que se coma todo el contexto y el tiempo de la corrida. 0 = sin tope.
 const MAX_TOKENS_STEP = Number(cfg.maxTokensPerStep || 0);
@@ -1949,7 +1954,7 @@ async function syncAgents() {
   const installed = tags.map((t) => t.name || t.model).filter((n) => !/-agent(:|$)/i.test(n));
   console.log("Creando modelos -agent desde modelOptions:\n");
   for (const [key, opts] of entries) {
-    const name = `${key.toLowerCase()}-agent`;
+    const name = opts.agentName || `${key.toLowerCase()}-agent`;
     const bases = installed.filter((n) => n.toLowerCase().includes(key.toLowerCase()));
     if (bases.length !== 1) {
       console.log(
@@ -1958,7 +1963,7 @@ async function syncAgents() {
       );
       continue;
     }
-    const { think, ...sampling } = opts; // think no es un parámetro del modelo
+    const { think, agentName, ...sampling } = opts; // think y agentName no son parámetros del modelo
     const parameters = {
       ...sampling,
       num_ctx: CTX,

@@ -471,8 +471,20 @@ export default {
   // También acepta think: true/false por modelo (pisa "think" general), para probar un modelo de
   // razonamiento sin razonamiento.
   modelOptions: {
-    // Ficha de Ornith-1.5-9B, "para tareas de código precisas".
-    ornith: {
+    // Ficha de Ornith-1.5-9B, "para tareas de código precisas". agentName mantiene el nombre de la
+    // copia que ya usás en Cline.
+    "ornith-1.5-9b": {
+      agentName: "ornith-agent",
+      temperature: 0.6,
+      top_p: 0.95,
+      top_k: 20,
+      min_p: 0,
+      presence_penalty: 0,
+      repeat_penalty: 1.0,
+    },
+    // Ficha de Ornith-1.5-35B-A3B: para tareas generales, temperature 0.6, top_p 0.95, top_k 20
+    // (lo mismo que el 9B; el resto, igual que el 9B para que la comparación sea pareja).
+    "ornith-1.5-35b": {
       temperature: 0.6,
       top_p: 0.95,
       top_k: 20,
