@@ -333,8 +333,6 @@ export default {
       presence_penalty: 0,
       repeat_penalty: 1.0,
     },
-    // Z.ai (vía Unsloth) para tool calling / SWE-bench; repeat penalty desactivada.
-    "glm-4.7-flash": { temperature: 0.7, top_p: 1.0, repeat_penalty: 1.0 },
     // Ficha de Gemma 4: la misma configuración para todos los usos.
     "gemma-4": { temperature: 1.0, top_p: 0.95, top_k: 64 },
   },

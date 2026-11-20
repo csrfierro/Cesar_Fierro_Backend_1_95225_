@@ -13,7 +13,8 @@
  *   node BENCH_runner.mjs --models qwen3.6:35b-a3b         4) un solo modelo (varios: separados por coma)
  *   node BENCH_runner.mjs --tasks t1,t4                    5) solo algunas tareas
  *   node BENCH_runner.mjs --models qwen3.6:35b-a3b,bonsai-2:27b --tasks t8 --runs 3   (se pueden combinar)
- *
+ *   node BENCH_runner.mjs --agents                         crea/actualiza en Ollama los modelos "<clave>-agent"
+ * 
  * Otras opciones:
  *   --agents                  crea/actualiza en Ollama los modelos "<clave>-agent" con el muestreo de
  *                             modelOptions, ctx y maxTokensPerStep (para usarlos en Cline); no corre tareas
