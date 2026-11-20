@@ -156,7 +156,8 @@ function parseJest(out) {
 
 /* ---------------- worktree (copia descartable del proyecto) ---------------- */
 function makeWorktree(ref, label) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `bench-${label}-`));
+  // El PID va en el nombre: así otra ejecución del benchmark sabe que esta copia está en uso.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `bench-${label}-p${process.pid}-`));
   const r = git(REPO, "worktree", "add", "--detach", dir, ref);
   if (r.code !== 0) throw new Error("git worktree add falló: " + r.out);
   const nm = path.join(REPO, "node_modules");
@@ -1086,14 +1087,23 @@ function newTestsOf(cwd, ch) {
 // Una línea de import que solo SUMA nombres ("import { a } from x" -> "import { a, b } from x")
 // cuenta como la misma línea: es lo mínimo necesario para agregar casos que usen algo nuevo.
 const IMPORT_RE = /^import\s*\{([^}]*)\}\s*from\s*(['"][^'"]+['"]);?$/;
+// Lo mismo para una lista de declaraciones sin valor ("let a, b;" -> "let a, b, c;"): es donde
+// los tests declaran los spies que después usan los casos nuevos.
+const DECL_RE = /^\s*(let|var)\s+([\w$]+(?:\s*,\s*[\w$]+)*)\s*;?$/;
 function sameOrExtendedImport(after, before) {
   if (after === before) return true;
+  const names = (x) => x.split(",").map((n) => n.trim()).filter(Boolean);
+  const superset = (aList, bList) => {
+    const have = new Set(names(aList));
+    return names(bList).every((n) => have.has(n));
+  };
   const a = IMPORT_RE.exec(after);
   const b = IMPORT_RE.exec(before);
-  if (!a || !b || a[2] !== b[2]) return false;
-  const names = (x) => x.split(",").map((n) => n.trim()).filter(Boolean);
-  const have = new Set(names(a[1]));
-  return names(b[1]).every((n) => have.has(n));
+  if (a && b) return a[2] === b[2] && superset(a[1], b[1]);
+  const da = DECL_RE.exec(after);
+  const db = DECL_RE.exec(before);
+  if (da && db) return da[1] === db[1] && superset(da[2], db[2]);
+  return false;
 }
 function modifiesExisting(cwd, c) {
   if (c.status === "D") return true;
@@ -1779,6 +1789,28 @@ async function validate(ref) {
   else console.log(`✔ Todo OK. Ya podés ejecutar:\n   ${runCmd}`);
 }
 
+// Fecha y hora local legible: 2026-11-20 14:03:12
+const clock = (d = new Date()) => {
+  const p2 = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+};
+const duration = (ms) => {
+  const t = Math.round(ms / 1000);
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const sec = t % 60;
+  return (h ? `${h} h ` : "") + (h || m ? `${m} min ` : "") + `${sec} s`;
+};
+
+const isAlive = (pid) => {
+  try {
+    process.kill(pid, 0); // señal 0: solo comprueba que el proceso exista
+    return true;
+  } catch (e) {
+    return e.code === "EPERM"; // existe, pero es de otro usuario
+  }
+};
+
 // Borra worktrees de corridas anteriores que se cortaron a mitad (Ctrl+C, corte de luz...).
 function cleanupStale() {
   git(REPO, "worktree", "prune");
@@ -1794,6 +1826,13 @@ function cleanupStale() {
       /* nada */
     }
     if (path.basename(real).startsWith("bench-") && real.startsWith(tmp)) {
+      // Si la copia es de otra ejecución que sigue viva, NO se toca: borrarla le arruina la corrida
+      // a esa ejecución (le desaparecen los archivos a mitad de la tarea).
+      const pid = Number((/-p(\d+)-/.exec(path.basename(real)) || [])[1]);
+      if (pid && pid !== process.pid && isAlive(pid)) {
+        console.log(`(worktree en uso por otra ejecución del benchmark, PID ${pid}: no se toca)`);
+        continue;
+      }
       console.log(`(limpiando worktree viejo: ${dir})`);
       removeWorktree(dir);
     }
@@ -1962,7 +2001,9 @@ async function main() {
   console.log(
     `Commit base: ${ref.slice(0, 8)} | pasadas ${CLI_RUNS ? CLI_RUNS + " (--runs)" : RUNS} | ctx ${CTX} | think ${THINK === null ? "por defecto" : THINK} | máx ${MAX_MIN} min / ${MAX_STEPS} pasos`,
   );
-  console.log(`Resultados en: ${outDir}\n`);
+  const benchStart = new Date();
+  console.log(`Resultados en: ${outDir}`);
+  console.log(`Inicio: ${clock(benchStart)}\n`);
 
   const rows = [];
   // npm test con las mutaciones de cada tarea fix: es igual para todos los modelos y corridas,
@@ -2012,12 +2053,14 @@ async function main() {
             if (!pb.ok)
               console.log(`   ⚠ ${id}: el preflight falla antes de que trabaje el modelo: infraestructura caída`);
           }
+          const runStart = new Date();
           const a = await runAgent(model, task, wt);
           const g = grade(task, wt, a.finalText, id, fixBase.get(id), a.answerText, a.st);
           const row = {
             model,
             task: id,
             run: r,
+            startedAt: clock(runStart),
             endedBy: a.m.endedBy,
             error: a.m.error,
             seconds: Math.round(a.seconds),
@@ -2201,6 +2244,10 @@ async function main() {
   );
   console.log(
     `Detalle: ${path.join(outDir, "summary.csv")}\nTranscripciones y parches: ${outDir}`,
+  );
+  const benchEnd = new Date();
+  console.log(
+    `\nInicio: ${clock(benchStart)} | Fin: ${clock(benchEnd)} | Duración total: ${duration(benchEnd - benchStart)}`,
   );
 }
 
