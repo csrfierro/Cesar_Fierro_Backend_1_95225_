@@ -17,6 +17,8 @@
  * Otras opciones:
  *   --agents                  crea/actualiza en Ollama los modelos "<clave>-agent" con el muestreo de
  *                             modelOptions, ctx y maxTokensPerStep (para usarlos en Cline); no corre tareas
+ *   --seed N                  semilla de la primera corrida (las siguientes usan N+1, N+2...);
+ *                             sirve para sumar corridas nuevas sin repetir semillas ya usadas
  *   --think true|false        fuerza el modo "thinking" de los modelos que lo soportan
  *   --url http://host:11434   Ollama en otra dirección
  *   --config otra.mjs         otra configuración (también acepta .json)
@@ -109,7 +111,8 @@ const MAX_STEPS = Number(cfg.maxSteps || 40);
 // cambiado nada en el medio (releer los mismos archivos, repetir búsquedas), o si repite esta
 // cantidad de veces seguidas la misma llamada idéntica (ej.: escribir el mismo archivo). 0 = desactivado.
 const STUCK_LIMIT = Number(cfg.stuckLimit ?? 6);
-const BASE_SEED = Number(cfg.seed ?? 42);
+// --seed pisa la de la config: para sumar corridas nuevas sin repetir las semillas ya usadas.
+const BASE_SEED = Number(args.seed ?? cfg.seed ?? 42);
 // Con runs > 1, cada corrida usa una semilla distinta (seed, seed+1, ...): con la misma semilla
 // las corridas serían casi idénticas y el promedio no mediría variabilidad real.
 let runSeed = BASE_SEED;
