@@ -708,6 +708,35 @@ function resolveContextFiles(task, cwd) {
 }
 
 /* ---------------- bucle del agente ---------------- */
+// Compactación del historial (como hacen los agentes reales): si el último envío ya ocupó más del
+// 80% del contexto, se reemplazan los resultados de herramientas más viejos (lecturas de archivos,
+// salidas de tests) por una nota corta, hasta bajar a ~60%. Los últimos 6 resultados y los
+// mensajes del usuario (el enunciado) no se tocan. Sin esto, al pasarse del contexto Ollama recorta
+// lo más viejo sin avisar, incluido el enunciado, y la corrida se rompe.
+function compactHistory(messages, lastPromptTokens) {
+  if (!lastPromptTokens || lastPromptTokens < CTX * 0.8) return 0;
+  const size = (m) => String(m.content || "").length + JSON.stringify(m.tool_calls || "").length;
+  const totalChars = messages.reduce((acc, m) => acc + size(m), 0);
+  const tokPerChar = lastPromptTokens / Math.max(1, totalChars);
+  let toFree = (lastPromptTokens - CTX * 0.6) / tokPerChar; // en caracteres
+  const toolIdx = messages.map((m, i) => (m.role === "tool" ? i : -1)).filter((i) => i >= 0);
+  const keep = new Set(toolIdx.slice(-6));
+  let n = 0;
+  for (const i of toolIdx) {
+    if (toFree <= 0) break;
+    if (keep.has(i)) continue;
+    const c = String(messages[i].content || "");
+    if (c.length < 400 || c.startsWith("[omitido")) continue;
+    messages[i] = {
+      ...messages[i],
+      content: `[omitido para liberar contexto: resultado de ${messages[i].tool_name || "una herramienta"} de ${c.length} caracteres. Si lo necesitás, volvé a pedirlo.]`,
+    };
+    toFree -= c.length;
+    n++;
+  }
+  return n;
+}
+
 async function runAgent(model, task, cwd) {
   const st = {
     invalid: 0,
@@ -754,6 +783,8 @@ async function runAgent(model, task, cwd) {
     calls: {},
     promptTokTotal: 0,
     promptTokPeak: 0,
+    lastPromptTok: 0, // tokens del último envío, para decidir si hay que compactar
+    compactions: 0, // resultados de herramientas viejos reemplazados por una nota
     evalTok: 0,
     evalNs: 0,
     thinkingChars: 0,
@@ -775,6 +806,7 @@ async function runAgent(model, task, cwd) {
       m.endedBy = "timeout";
       break;
     }
+    m.compactions += compactHistory(messages, m.lastPromptTok);
     let res;
     try {
       res = await chat(model, messages, TOOLS, AbortSignal.timeout(remaining));
@@ -806,6 +838,7 @@ async function runAgent(model, task, cwd) {
     const s = res.stats;
     m.promptTokTotal += s.prompt_eval_count || 0;
     m.promptTokPeak = Math.max(m.promptTokPeak, s.prompt_eval_count || 0);
+    m.lastPromptTok = s.prompt_eval_count || 0;
     m.evalTok += s.eval_count || 0;
     m.evalNs += s.eval_duration || 0;
     m.thinkingChars += (res.message.thinking || "").length;
@@ -2098,6 +2131,7 @@ async function main() {
             brokeApp: g.fields.infraOk === false && infraBase.get(id) === true,
             thinkingChars: a.m.thinkingChars,
             cutSteps: a.m.cutSteps,
+            compactions: a.m.compactions,
             // Muestreo efectivo de la corrida (modelOptions pisa lo general).
             sampling: Object.entries({
               temperature: cfg.temperature ?? 0.2,
