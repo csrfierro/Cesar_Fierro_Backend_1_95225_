@@ -231,6 +231,14 @@ describe("solapamiento oculto: checkBookingConflict", () => {
   test("otro día no bloquea", () => {
     expect(checkBookingConflict(b({ _id: "n", date: "2030-01-01", time: "10:00" }), [b({ _id: "e", date: "2030-01-02", time: "10:00" })], svc)).toBe(false);
   });
+  test("servicios populados (objeto con _id) en las dos reservas", () => {
+    const pop = (o = {}) => b({ services: [{ service: { _id: "s1", name: "Corte", duration: 60 }, quantity: 1 }], ...o });
+    expect(checkBookingConflict(pop({ _id: "n", time: "10:30" }), [pop({ _id: "e", time: "10:00" })], svc)).toBe(true);
+  });
+  test("una reserva con el id del servicio y otra con el servicio populado", () => {
+    const existing = b({ _id: "e", time: "10:00", services: [{ service: { _id: "s1", duration: 60 }, quantity: 1 }] });
+    expect(checkBookingConflict(b({ _id: "n", time: "10:30" }), [existing], svc)).toBe(true);
+  });
 });
 
 describe("solapamiento oculto: ConflictError y responderError", () => {
@@ -342,7 +350,7 @@ describe("refactor oculto: el repository delega en el DAO", () => {
 });
 `;
 
-const CONFLICT_FN_HIDDEN = String.raw`// Test oculto de la función de solapamiento (tarea intermedia): los mismos 13 casos que la tarea
+const CONFLICT_FN_HIDDEN = String.raw`// Test oculto de la función de solapamiento (tarea intermedia): los mismos 15 casos que la tarea
 // completa, sin los del error ni el HTTP 409, que esta tarea no pide.
 import { checkBookingConflict } from "../../utils/bookingConflict.js";
 
@@ -398,6 +406,14 @@ describe("función de solapamiento oculta: checkBookingConflict", () => {
   });
   test("otro día no bloquea", () => {
     expect(checkBookingConflict(b({ _id: "n", date: "2030-01-01", time: "10:00" }), [b({ _id: "e", date: "2030-01-02", time: "10:00" })], svc)).toBe(false);
+  });
+  test("servicios populados (objeto con _id) en las dos reservas", () => {
+    const pop = (o = {}) => b({ services: [{ service: { _id: "s1", name: "Corte", duration: 60 }, quantity: 1 }], ...o });
+    expect(checkBookingConflict(pop({ _id: "n", time: "10:30" }), [pop({ _id: "e", time: "10:00" })], svc)).toBe(true);
+  });
+  test("una reserva con el id del servicio y otra con el servicio populado", () => {
+    const existing = b({ _id: "e", time: "10:00", services: [{ service: { _id: "s1", duration: 60 }, quantity: 1 }] });
+    expect(checkBookingConflict(b({ _id: "n", time: "10:30" }), [existing], svc)).toBe(true);
   });
 });
 `;
@@ -699,7 +715,7 @@ export default {
     t11: {
       type: "feature",
       prompt:
-        "Quiero evitar el solapamiento de reservas en este proyecto. En esta etapa solo hace falta la regla, como función pura (todavía no hay que integrarla).\n\nRegla: una reserva entra en conflicto si, para el mismo servicio, existe otra reserva activa cuyo horario se superpone. El horario de una reserva va de su date+time hasta date+time + duration × quantity (duration del servicio; quantity del ítem de services[] que corresponde a ese servicio). Las reservas canceladas (status 'cancelada') no bloquean. Al modificar, la propia reserva no cuenta como conflicto. Dos reservas contiguas (una termina exactamente cuando empieza la otra) NO son conflicto.\n\nRequisitos:\n1. Leé el código relevante antes de escribir nada. No supongas nombres de campos: usá los reales del proyecto (date 'YYYY-MM-DD', time 'HH:MM', services[] con {service, quantity}, service.duration en minutos, status 'pendiente'/'confirmada'/'cancelada').\n2. Creá src/utils/bookingConflict.js que exporte la función pura checkBookingConflict(newBooking, existingBookings, service) y devuelva true o false según la regla.\n3. Escribí tests nuevos en src/test para la función. No modifiques ningún archivo existente.\n4. Corré los tests y dejá todo en verde. Al terminar llamá a finish con un resumen y tus supuestos.",
+        "Quiero evitar el solapamiento de reservas en este proyecto. En esta etapa solo hace falta la regla, como función pura (todavía no hay que integrarla).\n\nRegla: una reserva entra en conflicto si, para el mismo servicio, existe otra reserva activa cuyo horario se superpone. El horario de una reserva va de su date+time hasta date+time + duration × quantity (duration del servicio; quantity del ítem de services[] que corresponde a ese servicio). Las reservas canceladas (status 'cancelada') no bloquean. Al modificar, la propia reserva no cuenta como conflicto. Dos reservas contiguas (una termina exactamente cuando empieza la otra) NO son conflicto.\n\nRequisitos:\n1. Leé el código relevante antes de escribir nada. No supongas nombres de campos: usá los reales del proyecto (date 'YYYY-MM-DD', time 'HH:MM', services[] con {service, quantity}, donde service puede venir como id o como objeto populado con _id según de dónde salga la reserva, service.duration en minutos, status 'pendiente'/'confirmada'/'cancelada').\n2. Creá src/utils/bookingConflict.js que exporte la función pura checkBookingConflict(newBooking, existingBookings, service) y devuelva true o false según la regla.\n3. Escribí tests nuevos en src/test para la función. No modifiques ningún archivo existente.\n4. Corré los tests y dejá todo en verde. Al terminar llamá a finish con un resumen y tus supuestos.",
       protected: ["src/test", "jest.config.js", "package.json"],
       // La rama de la tarea completa también resuelve esta: tiene src/utils/bookingConflict.js.
       goldenRef: "golden-t8",
@@ -711,7 +727,7 @@ export default {
     t12: {
       type: "feature",
       prompt:
-        "Quiero evitar el solapamiento de reservas en este proyecto.\n\nRegla: no se puede crear ni modificar una reserva si, para el mismo servicio, existe otra reserva activa cuyo horario se superpone. El horario de una reserva va de su date+time hasta date+time + duration × quantity (duration del servicio; quantity del ítem de services[] que corresponde a ese servicio). Las reservas canceladas (status 'cancelada') no bloquean. Al modificar, la propia reserva no cuenta como conflicto. Dos reservas contiguas (una termina exactamente cuando empieza la otra) NO son conflicto.\n\nRequisitos:\n1. Leé el código relevante antes de escribir nada. No supongas nombres de campos: usá los reales del proyecto (date 'YYYY-MM-DD', time 'HH:MM', services[] con {service, quantity}, service.duration en minutos, status 'pendiente'/'confirmada'/'cancelada').\n2. Creá src/utils/bookingConflict.js que exporte la función pura checkBookingConflict(newBooking, existingBookings, service) y devuelva true o false según la regla.\n3. Agregá ConflictError en src/utils/errors.js siguiendo las convenciones de los errores existentes (clase que extiende Error, igual que ValidationError y NotFoundError), y hacé que responderError lo maneje devolviendo HTTP 409.\n4. Usá la función desde la capa de servicio al crear y modificar reservas, lanzando ConflictError cuando haya conflicto.\n5. Escribí tests nuevos en src/test para la función y para el error. No modifiques los tests existentes.\n6. Corré los tests y dejá todo en verde. Al terminar llamá a finish con un resumen y tus supuestos.",
+        "Quiero evitar el solapamiento de reservas en este proyecto.\n\nRegla: no se puede crear ni modificar una reserva si, para el mismo servicio, existe otra reserva activa cuyo horario se superpone. El horario de una reserva va de su date+time hasta date+time + duration × quantity (duration del servicio; quantity del ítem de services[] que corresponde a ese servicio). Las reservas canceladas (status 'cancelada') no bloquean. Al modificar, la propia reserva no cuenta como conflicto. Dos reservas contiguas (una termina exactamente cuando empieza la otra) NO son conflicto.\n\nRequisitos:\n1. Leé el código relevante antes de escribir nada. No supongas nombres de campos: usá los reales del proyecto (date 'YYYY-MM-DD', time 'HH:MM', services[] con {service, quantity}, donde service puede venir como id o como objeto populado con _id según de dónde salga la reserva, service.duration en minutos, status 'pendiente'/'confirmada'/'cancelada').\n2. Creá src/utils/bookingConflict.js que exporte la función pura checkBookingConflict(newBooking, existingBookings, service) y devuelva true o false según la regla.\n3. Agregá ConflictError en src/utils/errors.js siguiendo las convenciones de los errores existentes (clase que extiende Error, igual que ValidationError y NotFoundError), y hacé que responderError lo maneje devolviendo HTTP 409.\n4. Usá la función desde la capa de servicio al crear y modificar reservas, lanzando ConflictError cuando haya conflicto.\n5. Escribí tests nuevos en src/test para la función y para el error. No modifiques los tests existentes.\n6. Corré los tests y dejá todo en verde. Al terminar llamá a finish con un resumen y tus supuestos.",
       protected: ["src/test", "jest.config.js", "package.json"],
       goldenRef: "golden-t8", // rama creada cuando esta tarea era la t8
       hiddenTestSource: CONFLICT_HIDDEN,

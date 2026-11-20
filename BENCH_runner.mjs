@@ -320,6 +320,55 @@ const normDir = (d) =>
     .replace(/\\/g, "/")
     .replace(/^\.?\//, "");
 
+// Resume la salida de Jest para el modelo: si todo pasa, solo el resumen ("Tests: 109 passed");
+// si algo falla, los archivos que fallan, el detalle de cada fallo y el resumen. Saca el ruido
+// (console.log/error de los tests, la lista de tests que pasan, líneas internas de node).
+// Si no reconoce el formato (por ejemplo, un error de npm), devuelve el final de la salida como antes.
+function summarizeJest(code, out) {
+  const text = String(out).replace(/\r\n/g, "\n").replace(/\x1b\[[0-9;]*m/g, "");
+  const lines = text.split("\n");
+  const summary = lines.map((l) => l.trim()).filter((l) => /^(Test Suites|Tests|Snapshots|Time):/.test(l));
+  if (code === 0 && summary.length) return `exit code 0\n${summary.join("\n")}`;
+  const failFiles = [...new Set(lines.filter((l) => /^\s*FAIL\s/.test(l)).map((l) => l.trim()))];
+  const blocks = [];
+  let cur = null;
+  const ends = (l) =>
+    /^\s*(PASS|FAIL)\s/.test(l) ||
+    /^(Test Suites|Tests|Snapshots|Time):/.test(l.trim()) ||
+    /^\s*console\.(log|error|warn|info|debug)\b/.test(l) ||
+    /^Summary of all failing tests/.test(l.trim());
+  for (const l of lines) {
+    if (/^\s*● /.test(l)) {
+      if (cur) blocks.push(cur);
+      cur = /^\s*● Console\s*$/.test(l) ? null : [l];
+      continue;
+    }
+    if (!cur) continue;
+    if (ends(l)) {
+      blocks.push(cur);
+      cur = null;
+      continue;
+    }
+    // Líneas de stack internas de node o de node_modules: no le sirven al modelo.
+    if (/^\s+at .*(node_modules|node:internal)/.test(l)) continue;
+    cur.push(l);
+  }
+  if (cur) blocks.push(cur);
+  // Jest repite los fallos en "Summary of all failing tests": cada uno va una sola vez.
+  const seen = new Set();
+  const uniq = [];
+  for (const b of blocks) {
+    const key = b[0].trim();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniq.push(b.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd());
+  }
+  if (!uniq.length && !failFiles.length) return `exit code ${code}\n${text.slice(-5000)}`;
+  let body = uniq.join("\n\n");
+  if (body.length > 6000) body = body.slice(0, 6000) + "\n[... más fallos recortados]";
+  return `exit code ${code}\n${failFiles.join("\n")}\n\n${body}\n\n${summary.join("\n")}`.trim();
+}
+
 function makeExecutor(cwd, st) {
   const impl = {
     list_files: ({ dir }) => {
@@ -413,7 +462,7 @@ function makeExecutor(cwd, st) {
       st.testRuns++;
       const extra = a ? ["--", ...String(a).split(/\s+/).filter(Boolean)] : [];
       const r = run("npm", ["test", ...extra], cwd, 240000);
-      return `exit code ${r.code}\n${r.out.slice(-5000)}`;
+      return summarizeJest(r.code, r.out);
     },
     finish: ({ summary }) => {
       st.finishSummary = String(summary || "");
