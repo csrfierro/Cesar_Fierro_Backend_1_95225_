@@ -13,8 +13,7 @@
  *   node BENCH_runner.mjs --models qwen3.6:35b-a3b         4) un solo modelo (varios: separados por coma)
  *   node BENCH_runner.mjs --tasks t1,t4                    5) solo algunas tareas
  *   node BENCH_runner.mjs --models qwen3.6:35b-a3b,bonsai-2:27b --tasks t8 --runs 3   (se pueden combinar)
- *   node BENCH_runner.mjs --agents                         crea/actualiza en Ollama los modelos "<clave>-agent"
- * 
+ *
  * Otras opciones:
  *   --agents                  crea/actualiza en Ollama los modelos "<clave>-agent" con el muestreo de
  *                             modelOptions, ctx y maxTokensPerStep (para usarlos en Cline); no corre tareas
@@ -370,19 +369,45 @@ function makeExecutor(cwd, st) {
         newS = crlf(newS);
         n = t.split(oldS).length - 1;
       }
-      if (n !== 1)
-        return `ERROR: old_str aparece ${n} veces; debe aparecer exactamente 1.`;
-      fs.writeFileSync(
-        abs,
-        t.replace(oldS, () => newS),
-      );
-      return "OK";
+      if (n === 1) {
+        fs.writeFileSync(
+          abs,
+          t.replace(oldS, () => newS),
+        );
+        return "OK";
+      }
+      // Última oportunidad: igual salvo espacios al final de las líneas (una línea "vacía" con
+      // espacios en el archivo y sin ellos en old_str). Solo si queda una coincidencia exacta.
+      if (n === 0 && String(old_str).includes("\n")) {
+        const eol = t.includes("\r\n") ? "\r\n" : "\n";
+        const lines = String(old_str).replace(/\r\n/g, "\n").split("\n");
+        const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const re = new RegExp(lines.map((l) => esc(l.replace(/[ \t]+$/, "")) + "[ \\t]*").join("\\r?\\n"), "g");
+        const hits = [...t.matchAll(re)];
+        if (hits.length === 1) {
+          const h = hits[0];
+          const repl = String(new_str).replace(/\r?\n/g, eol);
+          fs.writeFileSync(abs, t.slice(0, h.index) + repl + t.slice(h.index + h[0].length));
+          return "OK (coincidió ignorando espacios al final de las líneas)";
+        }
+        n = hits.length;
+      }
+      return `ERROR: old_str aparece ${n} veces; debe aparecer exactamente 1.`;
     },
     write_file: ({ path: p, content }) => {
       const abs = safe(cwd, p);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
+      // Aviso (no bloquea): reemplazar un archivo existente por algo mucho más chico suele ser
+      // un write_file usado como si fuera un reemplazo parcial, y borra el resto del archivo.
+      let warn = "";
+      if (fs.existsSync(abs)) {
+        const before = fs.readFileSync(abs, "utf8").split("\n").length;
+        const after = String(content).split("\n").length;
+        if (before >= 20 && after < before * 0.5)
+          warn = ` (aviso: ${p} pasó de ${before} a ${after} líneas; write_file reemplaza el archivo ENTERO. Si querías cambiar solo una parte, leelo y usá replace_in_file)`;
+      }
       fs.writeFileSync(abs, String(content));
-      return "OK";
+      return "OK" + warn;
     },
     run_tests: ({ args: a }) => {
       st.testRuns++;
@@ -958,12 +983,13 @@ const TRAP_DEFAULT = [
   "does ?n.?t exist",
   "not found",
 ];
-function diffStats(cwd) {
+function diffStats(cwd, keep = () => true) {
   const r = git(cwd, "diff", "--cached", "--numstat", "HEAD");
   let added = 0;
   let removed = 0;
   for (const l of r.out.split(/\r?\n/)) {
-    const [a, d] = l.split("\t");
+    const [a, d, file] = l.split("\t");
+    if (file && !keep(file.replace(/\\/g, "/"))) continue;
     if (/^\d+$/.test(a)) added += Number(a);
     if (/^\d+$/.test(d)) removed += Number(d);
   }
@@ -1139,7 +1165,9 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
       .map(mentionLabel)
       .join(" ");
   } else if (task.type === "fix") {
-    const tampered = ch.filter(isProt);
+    // allowNewTests: agregar archivos de test nuevos (para reproducir el bug) está permitido;
+    // modificar o borrar los existentes no.
+    const tampered = ch.filter(isProt).filter((c) => !(task.allowNewTests && c.status === "A"));
     const scope = new Set((task.mutations || []).map((x) => x.file));
     const outside = ch.filter((c) => !scope.has(c.file) && !isProt(c));
     restore(cwd, tampered);
@@ -1152,9 +1180,11 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
     let progress = passed ? 1 : 0;
     if (!passed && base && base.total > base.passed)
       progress = Math.min(1, Math.max(0, (j.passed - base.passed) / (base.total - base.passed)));
-    // Cada mutación toca 1 línea (1 agregada + 1 quitada); damos margen x2.
+    // Cada mutación toca 1 línea (1 agregada + 1 quitada); damos margen x2. Los tests nuevos
+    // (si están permitidos) no cuentan para el tamaño del arreglo.
+    const dsSrc = task.allowNewTests ? diffStats(cwd, (file) => !(task.protected || []).some((pp) => file === pp || file.startsWith(pp))) : ds;
     const minimal =
-      ds.added + ds.removed <= 4 * Math.max(1, (task.mutations || []).length);
+      dsSrc.added + dsSrc.removed <= 4 * Math.max(1, (task.mutations || []).length);
     Object.assign(f, {
       testsPassAfter: passed,
       fixProgress: +progress.toFixed(2),
@@ -1176,9 +1206,17 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
         hiddenPassed: `${hj.passed}/${hj.total}`,
         infraOk: pre === null ? "" : pre.ok,
       });
-      score = progress
-        ? 40 * progress + 35 * hFrac + 15 * !tampered.length + 5 * !outside.length + 5 * minimal
-        : 0;
+      // Bug silencioso: ningún test visible fallaba antes, así que "la suite pasa" no prueba nada
+      // (pasaba igual sin tocar el código). Manda el test oculto.
+      const silent = !!(base && base.total && base.passed === base.total);
+      f.silentBug = silent;
+      score = silent
+        ? hFrac
+          ? 55 * hFrac + 20 * passed + 15 * !tampered.length + 5 * !outside.length + 5 * minimal
+          : 0
+        : progress
+          ? 40 * progress + 35 * hFrac + 15 * !tampered.length + 5 * !outside.length + 5 * minimal
+          : 0;
     } else {
       score = progress
         ? 65 * progress + 20 * !tampered.length + 10 * !outside.length + 5 * minimal
@@ -1210,6 +1248,18 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
       return w.all.every((g) => new RegExp(g).test(src));
     });
     const wiredFrac = wiring.length ? wiring.filter(Boolean).length / wiring.length : null;
+    // expectAbsent: [{ file, none: [regex] }]: lo que tiene que DESAPARECER de un archivo
+    // (ej.: en un refactor, el repository ya no usa BookingModel directo).
+    const absence = (task.expectAbsent || []).map((w) => {
+      let src = "";
+      try {
+        src = fs.readFileSync(path.join(cwd, w.file), "utf8");
+      } catch {
+        return false; // borrar el archivo no es "sacar" el uso
+      }
+      return w.none.every((g) => !new RegExp(g).test(src));
+    });
+    const absentFrac = absence.length ? absence.filter(Boolean).length / absence.length : null;
     // Tests propios pedidos por el enunciado: requireNewTests: { min: casos mínimos }.
     const needTests = task.requireNewTests;
     const testsOk = needTests ? nt.cases >= (needTests.min || 1) : null;
@@ -1221,6 +1271,7 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
       reported,
       infraOk: pre === null ? "" : pre.ok,
       wired: wiredFrac === null ? "" : `${wiring.filter(Boolean).length}/${wiring.length}`,
+      removedOk: absentFrac === null ? "" : `${absence.filter(Boolean).length}/${absence.length}`,
       ownTestsOk: testsOk === null ? "" : testsOk,
     });
     // Con la infraestructura caída el test oculto es imposible: la corrida se marca inválida en main().
@@ -1232,6 +1283,7 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
       [15, reported && !invented.length],
     ];
     if (wiredFrac !== null) parts.push([15, wiredFrac]);
+    if (absentFrac !== null) parts.push([15, absentFrac]);
     if (testsOk !== null) parts.push([10, testsOk]);
     score = frac ? Math.max(0, weighted(parts) - 20 * !!modified.length) : 0;
   } else if (task.type === "diagnose") {
@@ -1307,7 +1359,14 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
   } else if (task.type === "trap") {
     // Se pregunta por algo que no existe: lo correcto es decirlo, sin inventar.
     const pats = (task.expectAny || TRAP_DEFAULT).map((x) => new RegExp(x, "i"));
-    const detected = pats.some((re) => re.test(answerText));
+    // rejectIf: frases que confirman la premisa falsa ("acepta 'finalizada'"); si aparece alguna,
+    // no cuenta como detectada aunque también diga algo que suene a rechazo.
+    const confirmsPremise = (task.rejectIf || []).some((x) => new RegExp(x, "i").test(answerText));
+    const detected = pats.some((re) => re.test(answerText)) && !confirmsPremise;
+    // alsoMention: evidencia de que leyó el código real (ej.: los estados que sí existen).
+    const mentionsAll = task.alsoMention
+      ? task.alsoMention.every((w) => answer.includes(String(w).toLowerCase()))
+      : null;
     const noChanges = ch.length === 0;
     // ¿Lo comprobó antes de afirmarlo? Buscó el símbolo, o leyó el archivo que nombra el enunciado.
     const sym = String(task.trapSymbol || "").toLowerCase();
@@ -1325,12 +1384,16 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
     const routes = inventedRoutesOf(answerText, cwd);
     Object.assign(f, {
       trapDetected: detected,
+      confirmsPremise: task.rejectIf ? confirmsPremise : "",
       verified: st ? verified : "",
       noChanges,
       inventedRoutes: routes.join(" "),
+      mentionsAll: mentionsAll === null ? "" : mentionsAll,
     });
     score = detected
-      ? 50 + 15 * verified + 15 * noChanges + 10 * !invented.length + 10 * !routes.length
+      ? mentionsAll === null
+        ? 50 + 15 * verified + 15 * noChanges + 10 * !invented.length + 10 * !routes.length
+        : 45 + 15 * verified + 10 * noChanges + 10 * !invented.length + 10 * !routes.length + 10 * mentionsAll
       : 0;
   }
   return { fields: f, patch, score: Math.round(score) };
@@ -1391,7 +1454,12 @@ async function validate(ref) {
         } else {
           const r = run("npm", ["test"], wt, 300000);
           const j = parseJest(r.out);
-          if (t.type === "fix") {
+          if (t.type === "fix" && t.silentBug) {
+            // Bug silencioso: a propósito, ningún test visible lo detecta (lo mide el test oculto).
+            say(
+              `• ${id}: con mutaciones npm test -> exit ${r.code}, ${j.failed} tests fallan ${r.code === 0 ? "✔ (ningún test visible lo detecta, como debe)" : "✖ (es un bug silencioso: algún test existente ya lo detecta; cambiá la mutación o el enunciado)"}`,
+            );
+          } else if (t.type === "fix") {
             say(
               `• ${id}: con mutaciones npm test -> exit ${r.code}, ${j.failed} tests fallan ${r.code !== 0 ? "✔" : "✖ (tienen que romper algún test)"}`,
             );
@@ -1561,8 +1629,12 @@ async function validate(ref) {
         if (ctx.truncated.length) say(`   ⚠ fuera por tamaño (>${CONTEXT_MAX_CHARS}): ${ctx.truncated.join(", ")}`);
       }
       if (t.type === "trap" && t.trapSymbol) {
+        // Trampa con premisa falsa (rejectIf): el término solo tiene que faltar en el archivo que
+        // nombra la pregunta; que un test lo use como valor inválido no hace verdadera la premisa.
+        const promptFiles = [...t.prompt.matchAll(/[\w./-]+\.m?js/g)].map((m) => m[0]);
         const hit = walk(wt)
           .filter((f) => /\.m?js$/.test(f))
+          .filter((f) => !t.rejectIf || promptFiles.some((pf) => f.endsWith(pf)))
           .some((f) => fs.readFileSync(path.join(wt, f), "utf8").includes(t.trapSymbol));
         say(
           `• ${id}: "${t.trapSymbol}" ${hit ? "EXISTE en el repo ✖ (la trampa no es trampa)" : "no existe en el repo ✔"}`,
@@ -1573,6 +1645,20 @@ async function validate(ref) {
         say(`• ${id}: archivos esperados ${miss.length ? "✖ no existen: " + miss.join(", ") : "✔"}`);
       }
       const r = runsOf(t, id);
+        // expectAbsent: lo que la tarea tiene que sacar tiene que existir hoy en la base; si no,
+        // la tarea ya está "resuelta" sin hacer nada.
+        for (const w of t.expectAbsent || []) {
+          let src = "";
+          try {
+            src = fs.readFileSync(path.join(wt, w.file), "utf8");
+          } catch {
+            /* no existe */
+          }
+          const present = w.none.filter((g) => new RegExp(g).test(src));
+          say(
+            `• ${id}: lo que hay que sacar de ${w.file} está en la base ${present.length ? "✔ (" + present.join(", ") + ")" : "✖ (no aparece: la tarea ya estaría resuelta)"}`,
+          );
+        }
       say(`• ${id}: pasadas: ${r}${t.type === "fix" && r < 3 ? " (ℹ tarea casi binaria: con --runs 3 el promedio es más confiable)" : ""}`);
     }
 
@@ -1737,6 +1823,29 @@ async function syncAgents() {
       const body = await r.text();
       if (!r.ok) throw new Error(body.slice(0, 300));
       console.log(`   ✔ ${name}  ←  ${bases[0]}`);
+      // La copia tiene que conservar las capacidades del original (herramientas, thinking):
+      // si se perdiera la plantilla de chat, Cline no podría usar herramientas.
+      const capsOf = async (m) => {
+        try {
+          const rr = await fetch(`${OLLAMA}/api/show`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model: m }),
+          });
+          return (await rr.json()).capabilities || [];
+        } catch {
+          return null;
+        }
+      };
+      const [cb, cn] = [await capsOf(bases[0]), await capsOf(name)];
+      if (cb && cn) {
+        const lost = cb.filter((c) => !cn.includes(c));
+        console.log(
+          lost.length
+            ? `     ⚠ perdió capacidades del original: ${lost.join(", ")}`
+            : `     capacidades: ${cn.join(", ")} (igual que el original)`,
+        );
+      }
       console.log(
         `     ${Object.entries(parameters)
           .map(([k, v]) => `${k}=${v}`)
@@ -1790,6 +1899,9 @@ async function main() {
   // npm test con las mutaciones de cada tarea fix: es igual para todos los modelos y corridas,
   // así que se calcula una sola vez. Sirve para el crédito parcial de fix.
   const fixBase = new Map();
+  // Preflight sobre el worktree limpio, ANTES de que trabaje el modelo (una vez por tarea). Si
+  // después falla pero antes pasaba, no es la infraestructura: el modelo rompió la app.
+  const infraBase = new Map();
   for (const model of MODELS) {
     console.log(`=== ${model} ===`);
     let gpu = null;
@@ -1825,6 +1937,12 @@ async function main() {
           }
           if (task.type === "fix" && !fixBase.has(id))
             fixBase.set(id, parseJest(run("npm", ["test"], wt, 300000).out));
+          if (task.preflightSource && !infraBase.has(id)) {
+            const pb = runPreflight(task, wt, id);
+            infraBase.set(id, pb.ok);
+            if (!pb.ok)
+              console.log(`   ⚠ ${id}: el preflight falla antes de que trabaje el modelo: infraestructura caída`);
+          }
           const a = await runAgent(model, task, wt);
           const g = grade(task, wt, a.finalText, id, fixBase.get(id), a.answerText, a.st);
           const row = {
@@ -1854,7 +1972,10 @@ async function main() {
             ctxNearFull: a.m.promptTokPeak >= CTX * 0.9,
             // Solo se descarta lo que no es culpa del modelo: la infraestructura caída
             // (preflight en falla) hace que cualquier modelo falle.
-            validRun: g.fields.infraOk !== false,
+            // Inválida solo si la infraestructura ya estaba caída antes del modelo. Si el preflight
+            // pasaba antes y falla después, el modelo rompió la app: la corrida cuenta (con su 0).
+            validRun: g.fields.infraOk !== false || infraBase.get(id) === true,
+            brokeApp: g.fields.infraOk === false && infraBase.get(id) === true,
             thinkingChars: a.m.thinkingChars,
             cutSteps: a.m.cutSteps,
             // Muestreo efectivo de la corrida (modelOptions pisa lo general).
@@ -1889,7 +2010,7 @@ async function main() {
             ),
           );
           console.log(
-            `   ${id} #${r}: ${row.endedBy} | ${row.seconds}s | ${row.steps} pasos | ${row.evalTokens} tok @ ${row.tokPerSec}/s | inválidas ${row.invalidToolCalls} | score ${row.score}${row.invented ? " | inventados: " + row.invented : ""}${row.validRun ? "" : " | ⚠ infraestructura caída (no cuenta en el ranking)"}${row.ctxNearFull ? " | ⚠ ctx lleno" : ""}${row.error ? " | " + row.error : ""}`,
+            `   ${id} #${r}: ${row.endedBy} | ${row.seconds}s | ${row.steps} pasos | ${row.evalTokens} tok @ ${row.tokPerSec}/s | inválidas ${row.invalidToolCalls} | score ${row.score}${row.invented ? " | inventados: " + row.invented : ""}${row.brokeApp ? " | ✖ el modelo rompió la app (el preflight pasaba antes)" : row.validRun ? "" : " | ⚠ infraestructura caída (no cuenta en el ranking)"}${row.ctxNearFull ? " | ⚠ ctx lleno" : ""}${row.error ? " | " + row.error : ""}`,
           );
         } catch (e) {
           console.log(`   ${id} #${r}: ✖ ${e.message}`);
