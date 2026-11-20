@@ -721,6 +721,7 @@ async function runAgent(model, task, cwd) {
     cutNudges: 0, // de esos, cuántos fueron por un paso cortado por largo
     lookups: [], // lecturas y búsquedas hechas: { name, args }
     writeCalls: 0, // intentos de escritura (aunque fallen o se reviertan después)
+    brokenCalls: 0, // llamadas con JSON cortado que Ollama rechazó (se le avisa y sigue)
   };
   const exec = makeExecutor(cwd, st);
   let promptText = task.prompt;
@@ -774,6 +775,25 @@ async function runAgent(model, task, cwd) {
     try {
       res = await chat(model, messages, TOOLS, AbortSignal.timeout(remaining));
     } catch (e) {
+      // Llamada a herramienta con JSON cortado o inválido (típico de un write_file enorme que se
+      // queda sin tokens a mitad de camino): Ollama la rechaza. En vez de cortar la corrida, se le
+      // avisa al modelo y sigue, hasta 3 veces por corrida.
+      if (
+        e.name !== "TimeoutError" &&
+        /invalid tool call arguments|unexpected end of JSON/i.test(String(e.message)) &&
+        st.brokenCalls < 3
+      ) {
+        st.brokenCalls++;
+        st.invalid++;
+        m.steps++;
+        messages.push({
+          role: "user",
+          content:
+            "Tu última llamada a una herramienta llegó cortada o con JSON inválido (probablemente era demasiado larga) y no se ejecutó. " +
+            "Si estabas escribiendo un archivo grande, escribilo en partes: creá el archivo con una primera parte y agregá el resto con replace_in_file. Seguí desde ahí.",
+        });
+        continue;
+      }
       m.endedBy = e.name === "TimeoutError" ? "timeout" : "error";
       m.error = String(e.message || e).slice(0, 300);
       break;
@@ -2010,6 +2030,7 @@ async function main() {
             readsBeforeWrite: a.st.readsBeforeWrite,
             testRuns: a.st.testRuns,
             nudges: a.st.nudges,
+            brokenCalls: a.st.brokenCalls,
             cutNudges: a.st.cutNudges,
             evalTokens: a.m.evalTok,
             tokPerSec: a.m.evalNs

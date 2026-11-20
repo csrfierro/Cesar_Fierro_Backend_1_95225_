@@ -174,6 +174,8 @@ describe("fix oculto: comportamiento original", () => {
 `;
 
 const CONFLICT_HIDDEN = String.raw`// Test oculto de la tarea de solapamiento. El benchmark lo copia a src/test/hidden/ DESPUÉS de que el modelo termina.
+import request from "supertest";
+import app from "../../app.js";
 import { checkBookingConflict } from "../../utils/bookingConflict.js";
 import * as errors from "../../utils/errors.js";
 import { responderError } from "../../utils/responderError.js";
@@ -260,6 +262,40 @@ describe("solapamiento oculto: ConflictError y responderError", () => {
     responderError(res, new ConflictError("choque"));
     expect(res.statusCode).toBe(409);
     expect(res.body).toHaveProperty("message", "choque");
+  });
+});
+
+// Integración de verdad, por HTTP: que el nombre de la función aparezca en el service no alcanza
+// (puede estar llamada sin await, o en un lugar por donde nunca pasa una reserva con servicios).
+describe("solapamiento oculto: integración por HTTP", () => {
+  test("agregar el servicio a una reserva superpuesta responde 409, y a una contigua no", async () => {
+    const svcRes = await request(app).post("/api/services").send({
+      name: "Corte Solapado",
+      description: "Corte de pelo rapido",
+      price: 150,
+      duration: 30,
+      category: "corte",
+      available: true,
+    });
+    const sid = svcRes.body.payload._id;
+    const nueva = async (clientName, time) =>
+      (
+        await request(app)
+          .post("/api/bookings")
+          .send({ clientName, clientEmail: "solapa@test.com", date: "2031-03-10", time })
+      ).body.payload._id;
+    const agregar = (bid) =>
+      request(app).post("/api/bookings/" + bid + "/services/" + sid).send({ quantity: 1 });
+
+    // A ocupa 10:00 a 10:30.
+    const a = await agregar(await nueva("Ana Lopez", "10:00"));
+    expect([200, 201]).toContain(a.status);
+    // B empieza 10:15: se superpone con A.
+    const b = await agregar(await nueva("Beto Ruiz", "10:15"));
+    expect(b.status).toBe(409);
+    // C empieza 10:30, justo cuando termina A: contigua, se permite.
+    const c = await agregar(await nueva("Carla Diaz", "10:30"));
+    expect([200, 201]).toContain(c.status);
   });
 });
 `;
@@ -731,6 +767,7 @@ export default {
       protected: ["src/test", "jest.config.js", "package.json"],
       goldenRef: "golden-t8", // rama creada cuando esta tarea era la t8
       hiddenTestSource: CONFLICT_HIDDEN,
+      preflightSource: INFRA_PREFLIGHT,
       // El test oculto prueba la función pura; esto verifica que además esté conectada al service.
       expectWired: [
         { file: "src/services/bookings.service.js", all: ["checkBookingConflict", "ConflictError"] },
