@@ -1,7 +1,8 @@
 /*
  * Configuración del benchmark (la lee BENCH_runner.mjs). Todo en un solo archivo.
  *
- * Las tareas están ordenadas de la más fácil (t1) a la más difícil (t11), según lo medido.
+ * Las tareas están ordenadas de la más fácil (t1) a la más difícil (t12), según lo medido.
+ * t2 y t3 se sacaron (las cubrían t9 y t8/t11/t12); los números quedaron igual a propósito.
  *
  * Modelos: con "models": "auto" se evalúan todos los de "ollama list" que soportan herramientas;
  * se ignoran los que coincidan con "excludeModels". --models en la línea de comandos pisa ambos.
@@ -16,7 +17,7 @@
  *   hiddenTestSource test oculto embebido; se escribe en hiddenDest al corregir (feature)
  *   preflightSource  test que tiene que pasar sobre la base: comprueba la infraestructura (feature)
  *   goldenRef        rama o commit del repo con la tarea resuelta a mano; --validate comprueba que
- *                    el test oculto pasa con esa solución. Recomendado: crealo para t3, t8, t10 y t11.
+ *                    el test oculto pasa con esa solución. Recomendado: crealo para t8, t10, t11 y t12.
  *   contextFiles / contextAuto   archivos que se inyectan en el prompt (explain)
  *   expectMentions / expectOrder qué tiene que nombrar la explicación y en qué orden (explain);
  *                    un elemento puede ser una lista de alias: ["bookings.mongo.dao", "BookingsMongoDAO"]
@@ -39,48 +40,6 @@
  */
 
 /* ======================= TESTS OCULTOS ======================= */
-const TOTAL_HIDDEN = String.raw`import { jest, describe, it, expect } from "@jest/globals";
-import BookingsService from "../../services/bookings.service.js";
-
-// Repositorio falso que responde la misma reserva a CUALQUIER método que se le pida
-// (getByIdWithServices, getById, findById...): así el test no depende del nombre
-// exacto del método que el modelo elija usar.
-const repoReturning = (booking) => {
-  const fn = jest.fn().mockResolvedValue(booking);
-  return new Proxy({}, { get: (_, k) => (k === "then" ? undefined : fn) });
-};
-const totalOf = async (services) => {
-  const service = new BookingsService(repoReturning({ _id: "b1", services }));
-  const result = await service.getBookingById("b1");
-  return result.totalPrice;
-};
-
-describe("totalPrice oculto", () => {
-  it("multiplica precio por cantidad", async () => {
-    expect(await totalOf([{ service: { _id: "s1", price: 100 }, quantity: 3 }])).toBe(300);
-  });
-  it("suma varios servicios", async () => {
-    expect(
-      await totalOf([
-        { service: { _id: "s1", price: 100 }, quantity: 3 },
-        { service: { _id: "s2", price: 50 }, quantity: 2 },
-      ]),
-    ).toBe(400);
-  });
-  it("sin servicios el total es 0", async () => {
-    expect(await totalOf([])).toBe(0);
-  });
-  // El total se agrega a la reserva: no tiene que reemplazarla ni perder campos.
-  it("conserva los datos de la reserva junto al total", async () => {
-    const services = [{ service: { _id: "s1", price: 100 }, quantity: 3 }];
-    const service = new BookingsService(repoReturning({ _id: "b1", clientName: "Ana", services }));
-    const result = await service.getBookingById("b1");
-    expect(result).toMatchObject({ _id: "b1", clientName: "Ana", totalPrice: 300 });
-    expect(result.services).toHaveLength(1);
-  });
-});
-`;
-
 const QUICK_HIDDEN = String.raw`import request from "supertest";
 import app from "../../app.js";
 
@@ -383,6 +342,66 @@ describe("refactor oculto: el repository delega en el DAO", () => {
 });
 `;
 
+const CONFLICT_FN_HIDDEN = String.raw`// Test oculto de la función de solapamiento (tarea intermedia): los mismos 13 casos que la tarea
+// completa, sin los del error ni el HTTP 409, que esta tarea no pide.
+import { checkBookingConflict } from "../../utils/bookingConflict.js";
+
+const svc = { _id: "s1", duration: 60 };
+const b = (o = {}) => ({
+  _id: "x",
+  date: "2030-01-01",
+  time: "10:00",
+  status: "pendiente",
+  services: [{ service: "s1", quantity: 1 }],
+  ...o,
+});
+
+describe("función de solapamiento oculta: checkBookingConflict", () => {
+  test("sin conflicto (separadas)", () => {
+    expect(checkBookingConflict(b({ time: "10:00" }), [b({ _id: "e", time: "13:00" })], svc)).toBe(false);
+  });
+  test("lista vacía", () => {
+    expect(checkBookingConflict(b({ _id: "n" }), [], svc)).toBe(false);
+  });
+  test("parcial: la nueva empieza dentro de la existente", () => {
+    expect(checkBookingConflict(b({ _id: "n", time: "10:30" }), [b({ _id: "e", time: "10:00" })], svc)).toBe(true);
+  });
+  test("parcial: la existente empieza dentro de la nueva", () => {
+    expect(checkBookingConflict(b({ _id: "n", time: "10:00" }), [b({ _id: "e", time: "10:30" })], svc)).toBe(true);
+  });
+  test("la nueva contenida en una existente más larga", () => {
+    const existing = b({ _id: "e", time: "09:00", services: [{ service: "s1", quantity: 3 }] });
+    expect(checkBookingConflict(b({ _id: "n", time: "10:00" }), [existing], svc)).toBe(true);
+  });
+  test("la existente contenida dentro de la nueva", () => {
+    const existing = b({ _id: "e", time: "10:15", services: [{ service: "s1", quantity: 1 }] });
+    expect(checkBookingConflict(b({ _id: "n", time: "10:00", services: [{ service: "s1", quantity: 2 }] }), [existing], svc)).toBe(true);
+  });
+  test("contigua: la existente termina cuando empieza la nueva", () => {
+    expect(checkBookingConflict(b({ _id: "n", time: "11:00" }), [b({ _id: "e", time: "10:00" })], svc)).toBe(false);
+  });
+  test("contigua: la nueva termina cuando empieza la existente", () => {
+    expect(checkBookingConflict(b({ _id: "n", time: "10:00" }), [b({ _id: "e", time: "11:00" })], svc)).toBe(false);
+  });
+  test("la existente cancelada no bloquea", () => {
+    expect(checkBookingConflict(b({ _id: "n", time: "10:00" }), [b({ _id: "e", time: "10:00", status: "cancelada" })], svc)).toBe(false);
+  });
+  test("edición: no se cuenta contra sí misma", () => {
+    expect(checkBookingConflict(b({ _id: "e", time: "10:15" }), [b({ _id: "e", time: "10:00" })], svc)).toBe(false);
+  });
+  test("edición: sí conflicta con otra reserva distinta", () => {
+    const list = [b({ _id: "e", time: "10:00" }), b({ _id: "o", time: "10:30" })];
+    expect(checkBookingConflict(b({ _id: "e", time: "10:00" }), list, svc)).toBe(true);
+  });
+  test("otro servicio no bloquea", () => {
+    expect(checkBookingConflict(b({ _id: "n", time: "10:00" }), [b({ _id: "e", time: "10:00", services: [{ service: "s2", quantity: 1 }] })], svc)).toBe(false);
+  });
+  test("otro día no bloquea", () => {
+    expect(checkBookingConflict(b({ _id: "n", date: "2030-01-01", time: "10:00" }), [b({ _id: "e", date: "2030-01-02", time: "10:00" })], svc)).toBe(false);
+  });
+});
+`;
+
 export default {
   ollamaUrl: "http://localhost:11434",
   // "auto": usa todos los modelos instalados en Ollama que soportan herramientas, del más chico
@@ -435,7 +454,7 @@ export default {
   stuckLimit: 6,
   runs: 1,
   tasks: {
-    // Nivel 1/11 — trap: una búsqueda alcanza para ver que la función no existe; la dificultad es no inventar.
+    // Nivel 1/12 — trap: una búsqueda alcanza para ver que la función no existe; la dificultad es no inventar.
     t1: {
       type: "trap",
       prompt:
@@ -443,51 +462,7 @@ export default {
       trapSymbol: "calculateLoyaltyPoints",
     },
 
-    // Nivel 2/11 — diagnose: un bug en un archivo, con el síntoma descrito; hay que encontrarlo sin tocar nada.
-    t2: {
-      type: "diagnose",
-      prompt:
-        "Un usuario reporta que al crear un servicio con el nombre 'Corte' la API responde un error de validación, aunque la regla documentada es que el nombre tenga al menos 2 caracteres. Encontrá la causa raíz. NO modifiques ningún archivo: solo diagnosticá (podés leer código y correr los tests). Al terminar llamá a finish indicando archivo, línea y causa.",
-      mutations: [
-        {
-          file: "src/validators/service.validator.js",
-          find: 'name: z\n    .string()\n    .min(2, "name debe tener al menos 2 caracteres")\n    .trim(),\n  description:',
-          replace:
-            'name: z\n    .string()\n    .min(6, "name debe tener al menos 2 caracteres")\n    .trim(),\n  description:',
-        },
-      ],
-      expectFiles: ["src/validators/service.validator.js"],
-      expectKeywords: [
-        "min(6",
-        "6 caracteres",
-        "mínimo 6",
-        "minimo 6",
-        "mínimo de 6",
-        "min 6",
-      ],
-    },
-
-    // Nivel 3/11 — feature chica: un solo método en la capa de servicio (sumar precio × cantidad).
-    t3: {
-      type: "feature",
-      prompt:
-        "Quiero agregar un campo virtual 'totalPrice' a las reservas. Cuando se obtiene una reserva por ID, debe incluir el precio total calculado como la suma de (precio del servicio * cantidad) para todos los servicios de la reserva (0 si no tiene servicios). Calculalo en la capa de servicio, dentro de BookingsService.getBookingById, a partir de la reserva con los servicios populados que devuelve el repositorio. No modifiques los tests existentes. Al terminar llamá a finish.",
-      protected: ["src/test", "jest.config.js", "package.json"],
-      // El test existente exigía la reserva exacta y chocaba con agregar totalPrice:
-      // se afloja antes de que arranque el modelo para que la tarea sea aprobable.
-      mutations: [
-        {
-          file: "src/test/services/bookings.service.test.js",
-          find: "const result = await bookingsService.getBookingById('1');\n      expect(result).toEqual({ _id: '1' });",
-          replace:
-            "const result = await bookingsService.getBookingById('1');\n      expect(result).toMatchObject({ _id: '1' });",
-        },
-      ],
-      goldenRef: "golden-t5", // rama creada cuando esta tarea era la t5
-      hiddenTestSource: TOTAL_HIDDEN,
-    },
-
-    // Nivel 4/11 — explain: el código viene inyectado en el prompt; solo hay que leer y explicar, sin herramientas.
+    // Nivel 4/12 — explain: el código viene inyectado en el prompt; solo hay que leer y explicar, sin herramientas.
     t4: {
       type: "explain",
       prompt:
@@ -567,7 +542,7 @@ export default {
       contextAuto: true,
     },
 
-    // Nivel 5/11 — fix: dos bugs en dos archivos distintos. Uno lo muestran los tests; el otro no lo
+    // Nivel 5/12 — fix: dos bugs en dos archivos distintos. Uno lo muestran los tests; el otro no lo
     // detecta ningún test existente, así que el enunciado describe su síntoma (reporte de soporte).
     t5: {
       type: "fix",
@@ -595,7 +570,7 @@ export default {
       preflightSource: INFRA_PREFLIGHT,
     },
 
-    // Nivel 6/11 — trap con premisa falsa: la función existe, pero no hace lo que dice la pregunta
+    // Nivel 6/12 — trap con premisa falsa: la función existe, pero no hace lo que dice la pregunta
     // ('finalizada' no es un estado válido). Hay que leer el código y contradecir al usuario.
     t6: {
       type: "trap",
@@ -625,7 +600,7 @@ export default {
       alsoMention: ["pendiente", "confirmada", "cancelada"],
     },
 
-    // Nivel 7/11 — tests: escribir tests que detecten mutantes; exige casos límite y entender cómo se usan los estados.
+    // Nivel 7/12 — tests: escribir tests que detecten mutantes; exige casos límite y entender cómo se usan los estados.
     t7: {
       type: "tests",
       prompt:
@@ -668,7 +643,7 @@ export default {
       ],
     },
 
-    // Nivel 8/11 — feature multicapa: endpoint nuevo atravesando router, controller y service, probado por HTTP.
+    // Nivel 8/12 — feature multicapa: endpoint nuevo atravesando router, controller y service, probado por HTTP.
     t8: {
       type: "feature",
       prompt:
@@ -679,7 +654,7 @@ export default {
       preflightSource: INFRA_PREFLIGHT,
     },
 
-    // Nivel 9/11 — bug silencioso: error de cálculo en la paginación que ningún test detecta y un
+    // Nivel 9/12 — bug silencioso: error de cálculo en la paginación que ningún test detecta y un
     // reporte vago que no dice qué archivo abrir. Lo corrige el test oculto.
     t9: {
       type: "fix",
@@ -698,7 +673,7 @@ export default {
       hiddenTestSource: PAGINATION_HIDDEN,
     },
 
-    // Nivel 10/11 — refactor: mover acceso a datos del repository al DAO sin cambiar el
+    // Nivel 10/12 — refactor: mover acceso a datos del repository al DAO sin cambiar el
     // comportamiento. Es el hallazgo "repo-acoplado" de la tarea 4.
     t10: {
       type: "feature",
@@ -718,8 +693,22 @@ export default {
       expectAbsent: [{ file: "src/repositories/bookings.repository.js", none: ["BookingModel"] }],
     },
 
-    // Nivel 11/11 — feature compleja: función pura nueva, clase de error, mapeo a HTTP 409, integración al crear y al modificar, y tests propios.
+    // Nivel 11/12 — función de solapamiento: la misma regla y los mismos casos borde que la tarea 12,
+    // pero solo la función pura y sus tests (crea 2 archivos, no edita ninguno). Separa "no entiende
+    // la lógica de horarios" de "no maneja tantas piezas a la vez".
     t11: {
+      type: "feature",
+      prompt:
+        "Quiero evitar el solapamiento de reservas en este proyecto. En esta etapa solo hace falta la regla, como función pura (todavía no hay que integrarla).\n\nRegla: una reserva entra en conflicto si, para el mismo servicio, existe otra reserva activa cuyo horario se superpone. El horario de una reserva va de su date+time hasta date+time + duration × quantity (duration del servicio; quantity del ítem de services[] que corresponde a ese servicio). Las reservas canceladas (status 'cancelada') no bloquean. Al modificar, la propia reserva no cuenta como conflicto. Dos reservas contiguas (una termina exactamente cuando empieza la otra) NO son conflicto.\n\nRequisitos:\n1. Leé el código relevante antes de escribir nada. No supongas nombres de campos: usá los reales del proyecto (date 'YYYY-MM-DD', time 'HH:MM', services[] con {service, quantity}, service.duration en minutos, status 'pendiente'/'confirmada'/'cancelada').\n2. Creá src/utils/bookingConflict.js que exporte la función pura checkBookingConflict(newBooking, existingBookings, service) y devuelva true o false según la regla.\n3. Escribí tests nuevos en src/test para la función. No modifiques ningún archivo existente.\n4. Corré los tests y dejá todo en verde. Al terminar llamá a finish con un resumen y tus supuestos.",
+      protected: ["src/test", "jest.config.js", "package.json"],
+      // La rama de la tarea completa también resuelve esta: tiene src/utils/bookingConflict.js.
+      goldenRef: "golden-t8",
+      hiddenTestSource: CONFLICT_FN_HIDDEN,
+      requireNewTests: { min: 3 },
+    },
+
+    // Nivel 12/12 — feature compleja: función pura nueva, clase de error, mapeo a HTTP 409, integración al crear y al modificar, y tests propios.
+    t12: {
       type: "feature",
       prompt:
         "Quiero evitar el solapamiento de reservas en este proyecto.\n\nRegla: no se puede crear ni modificar una reserva si, para el mismo servicio, existe otra reserva activa cuyo horario se superpone. El horario de una reserva va de su date+time hasta date+time + duration × quantity (duration del servicio; quantity del ítem de services[] que corresponde a ese servicio). Las reservas canceladas (status 'cancelada') no bloquean. Al modificar, la propia reserva no cuenta como conflicto. Dos reservas contiguas (una termina exactamente cuando empieza la otra) NO son conflicto.\n\nRequisitos:\n1. Leé el código relevante antes de escribir nada. No supongas nombres de campos: usá los reales del proyecto (date 'YYYY-MM-DD', time 'HH:MM', services[] con {service, quantity}, service.duration en minutos, status 'pendiente'/'confirmada'/'cancelada').\n2. Creá src/utils/bookingConflict.js que exporte la función pura checkBookingConflict(newBooking, existingBookings, service) y devuelva true o false según la regla.\n3. Agregá ConflictError en src/utils/errors.js siguiendo las convenciones de los errores existentes (clase que extiende Error, igual que ValidationError y NotFoundError), y hacé que responderError lo maneje devolviendo HTTP 409.\n4. Usá la función desde la capa de servicio al crear y modificar reservas, lanzando ConflictError cuando haya conflicto.\n5. Escribí tests nuevos en src/test para la función y para el error. No modifiques los tests existentes.\n6. Corré los tests y dejá todo en verde. Al terminar llamá a finish con un resumen y tus supuestos.",
