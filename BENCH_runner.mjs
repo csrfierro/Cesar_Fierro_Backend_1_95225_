@@ -1969,7 +1969,11 @@ async function main() {
             promptTokPeak: a.m.promptTokPeak,
             // Informativo: llenar el contexto es comportamiento del modelo (todos tienen el mismo
             // ctx), así que la corrida cuenta con su puntaje real.
+            // Pico de contexto en %: "casi lleno" desde el 90%; "lleno" desde el 99%, donde lo más
+            // probable es que Ollama ya haya recortado el principio del historial sin avisar.
+            ctxPct: Math.round((100 * a.m.promptTokPeak) / CTX),
             ctxNearFull: a.m.promptTokPeak >= CTX * 0.9,
+            ctxFull: a.m.promptTokPeak >= CTX * 0.99,
             // Solo se descarta lo que no es culpa del modelo: la infraestructura caída
             // (preflight en falla) hace que cualquier modelo falle.
             // Inválida solo si la infraestructura ya estaba caída antes del modelo. Si el preflight
@@ -2010,7 +2014,7 @@ async function main() {
             ),
           );
           console.log(
-            `   ${id} #${r}: ${row.endedBy} | ${row.seconds}s | ${row.steps} pasos | ${row.evalTokens} tok @ ${row.tokPerSec}/s | inválidas ${row.invalidToolCalls} | score ${row.score}${row.invented ? " | inventados: " + row.invented : ""}${row.brokeApp ? " | ✖ el modelo rompió la app (el preflight pasaba antes)" : row.validRun ? "" : " | ⚠ infraestructura caída (no cuenta en el ranking)"}${row.ctxNearFull ? " | ⚠ ctx lleno" : ""}${row.error ? " | " + row.error : ""}`,
+            `   ${id} #${r}: ${row.endedBy} | ${row.seconds}s | ${row.steps} pasos | ${row.evalTokens} tok @ ${row.tokPerSec}/s | inválidas ${row.invalidToolCalls} | score ${row.score}${row.invented ? " | inventados: " + row.invented : ""}${row.brokeApp ? " | ✖ el modelo rompió la app (el preflight pasaba antes)" : row.validRun ? "" : " | ⚠ infraestructura caída (no cuenta en el ranking)"}${row.ctxFull ? ` | ✖ contexto lleno (${row.ctxPct}%): probablemente se recortó el historial` : row.ctxNearFull ? ` | ⚠ contexto casi lleno (${row.ctxPct}%)` : ""}${row.error ? " | " + row.error : ""}`,
           );
         } catch (e) {
           console.log(`   ${id} #${r}: ✖ ${e.message}`);
@@ -2064,7 +2068,8 @@ async function main() {
         tokens: mean(v, "evalTokens"),
         "tok/s": mean(v, "tokPerSec"),
         invalidas: mean(v, "invalidToolCalls"),
-        "ctx lleno": v.filter((x) => x.ctxNearFull).length,
+        "ctx ≥90%": v.filter((x) => x.ctxNearFull).length,
+        "ctx lleno": v.filter((x) => x.ctxFull).length,
         descartadas: v.filter((x) => !x.validRun).length,
         score: mean(v, "score"),
       };
@@ -2110,7 +2115,8 @@ async function main() {
         return {
           modelo: model.length > 34 ? "…" + model.slice(-33) : model,
           corridas: all.length,
-          "ctx lleno": all.filter((x) => x.ctxNearFull).length,
+          "ctx ≥90%": all.filter((x) => x.ctxNearFull).length,
+          "ctx lleno": all.filter((x) => x.ctxFull).length,
           descartadas: all.filter((x) => !x.validRun).length,
           score: taskMeans.length
             ? +(taskMeans.reduce((s, x) => s + x, 0) / taskMeans.length).toFixed(1)
