@@ -176,7 +176,9 @@ describe("fix oculto: comportamiento original", () => {
 const CONFLICT_HIDDEN = String.raw`// Test oculto de la tarea de solapamiento. El benchmark lo copia a src/test/hidden/ DESPUÉS de que el modelo termina.
 import request from "supertest";
 import app from "../../app.js";
-import { checkBookingConflict } from "../../utils/bookingConflict.js";
+// El enunciado dice "que exporte la función": vale exportarla con nombre o por defecto.
+import * as conflictModule from "../../utils/bookingConflict.js";
+const checkBookingConflict = conflictModule.checkBookingConflict ?? conflictModule.default;
 import * as errors from "../../utils/errors.js";
 import { responderError } from "../../utils/responderError.js";
 
@@ -388,7 +390,9 @@ describe("refactor oculto: el repository delega en el DAO", () => {
 
 const CONFLICT_FN_HIDDEN = String.raw`// Test oculto de la función de solapamiento (tarea intermedia): los mismos 15 casos que la tarea
 // completa, sin los del error ni el HTTP 409, que esta tarea no pide.
-import { checkBookingConflict } from "../../utils/bookingConflict.js";
+// El enunciado dice "que exporte la función": vale exportarla con nombre o por defecto.
+import * as conflictModule from "../../utils/bookingConflict.js";
+const checkBookingConflict = conflictModule.checkBookingConflict ?? conflictModule.default;
 
 const svc = { _id: "s1", duration: 60 };
 const b = (o = {}) => ({

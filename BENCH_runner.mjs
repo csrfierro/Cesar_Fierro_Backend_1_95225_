@@ -1040,6 +1040,7 @@ function inventedRoutesOf(text, cwd) {
         (seg) =>
           !/^[:{]/.test(seg) &&
           !/^[0-9a-f]{24}$/.test(seg) &&
+          !/^(?=.*\d)[0-9a-f]{3,24}$/.test(seg) && // id de ejemplo abreviado (66abc, 507f1f)
           !/^\d+$/.test(seg) &&
           !corpus.includes("/" + seg),
       ),
@@ -1487,7 +1488,15 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
     const pats = (task.expectAny || TRAP_DEFAULT).map((x) => new RegExp(x, "i"));
     // rejectIf: frases que confirman la premisa falsa ("acepta 'finalizada'"); si aparece alguna,
     // no cuenta como detectada aunque también diga algo que suene a rechazo.
-    const confirmsPremise = (task.rejectIf || []).some((x) => new RegExp(x, "i").test(answerText));
+    // Se mira oración por oración: si la misma oración dice que la premisa es falsa ("la premisa de
+    // que permite 'finalizada' es falsa"), está citando la pregunta para refutarla, no confirmándola.
+    const refutes = /premisa|es fals|incorrect|no es (cierto|verdad)|equivocad|err[oó]ne/i;
+    const confirmsPremise = answerText
+      .split(/(?<=[.!?])\s+|\n+/)
+      .some(
+        (sent) =>
+          (task.rejectIf || []).some((x) => new RegExp(x, "i").test(sent)) && !refutes.test(sent),
+      );
     const detected = pats.some((re) => re.test(answerText)) && !confirmsPremise;
     // alsoMention: evidencia de que leyó el código real (ej.: los estados que sí existen).
     const mentionsAll = task.alsoMention
