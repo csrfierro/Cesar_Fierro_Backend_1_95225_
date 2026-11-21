@@ -706,10 +706,12 @@ export default {
     // (descubrir qué falta) además de escribir tests: si testea el middleware equivocado, no mata
     // ningún mutante. Los mutantes son errores típicos de un validador de ids (largo, status, return,
     // varios parámetros, mensaje, caso sin parámetros).
+    // Enunciado sin pistas (no dice "casos borde"): el modelo decide solo qué vale la pena probar.
+    // Las corridas hechas con el enunciado anterior no son comparables con estas.
     t13: {
       type: "tests",
       prompt:
-        "Revisá los middlewares de src/middlewares y los tests que ya existen en src/test. Uno de los middlewares no tiene tests unitarios: identificalo y escribile tests unitarios en un archivo de test NUEVO dentro de src/test/middlewares, que cubran su comportamiento y sus casos borde. Los tests tienen que pasar sobre el código actual. No modifiques el código fuente ni los tests existentes. Corré los tests y al terminar llamá a finish diciendo qué middleware no tenía tests y qué casos cubriste.",
+        "Revisá los middlewares de src/middlewares y los tests que ya existen en src/test. Uno de los middlewares no tiene tests unitarios: identificalo y escribile tests unitarios en un archivo de test NUEVO dentro de src/test/middlewares. Los tests tienen que pasar sobre el código actual. No modifiques el código fuente ni los tests existentes. Corré los tests y al terminar llamá a finish diciendo qué middleware no tenía tests y qué casos cubriste.",
       mutants: [
         // acepta ids de 23 o 25 caracteres (error de largo)
         {
@@ -803,10 +805,12 @@ export default {
     // Nivel alto (tests) — tests para un módulo con bastante lógica y sin ningún test: los handlers de
     // Socket.io. Hay que simular io, y los mutantes están en los valores por defecto, las salas y las
     // condiciones de cada evento (casos borde que un test "del caso típico" no detecta).
+    // Enunciado sin pistas (no enumera eventos, valores por defecto ni condiciones, ni dice cómo
+    // simular io). Las corridas hechas con el enunciado anterior no son comparables con estas.
     t14: {
       type: "tests",
       prompt:
-        "src/socket/handlers/notifications.handler.js no tiene tests. Escribí tests unitarios NUEVOS, en un archivo de test nuevo dentro de src/test, que cubran los cuatro eventos que define (booking-created, booking-updated, booking-deleted y booking-status-change): a qué salas emite cada uno, con qué evento y qué datos, los valores por defecto cuando faltan campos y las condiciones de cada evento. No uses un servidor de Socket.io real: simulá io con un objeto falso. Los tests tienen que pasar sobre el código actual. No modifiques el código fuente ni los tests existentes. Corré los tests y al terminar llamá a finish.",
+        "src/socket/handlers/notifications.handler.js no tiene tests. Escribí tests unitarios NUEVOS para ese módulo, en un archivo de test nuevo dentro de src/test. No uses un servidor de Socket.io real. Los tests tienen que pasar sobre el código actual. No modifiques el código fuente ni los tests existentes. Corré los tests y al terminar llamá a finish.",
       mutants: [
         // booking-created sin estado no va a la sala 'pendiente'
         {
