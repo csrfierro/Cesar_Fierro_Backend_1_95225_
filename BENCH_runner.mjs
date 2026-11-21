@@ -993,7 +993,6 @@ function orderEnd(text, items) {
   }
   return pos;
 }
-const inOrder = (text, items) => orderEnd(text, items) >= 0;
 const mentionsName = (text, s) => altsOf(s).some((a) => text.includes(a));
 // Clasifica el hallazgo (vulnerabilidad / mala práctica) de una tarea explain contra una lista
 // cerrada. Cada hallazgo tiene grupos "all" de regex: tienen que aparecer todos en la zona.
