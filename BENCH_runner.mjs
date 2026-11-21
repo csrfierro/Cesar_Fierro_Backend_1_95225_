@@ -962,8 +962,11 @@ const ALLOWED_MENTIONS = new Set([
   "next.js",
   "vue.js",
 ]);
+// Carpetas que generan las herramientas (no las escribe el modelo): el reporte de cobertura de
+// "jest --coverage" crea decenas de archivos que no son cambios del modelo y no tienen que contar.
+const GENERATED_DIRS = ["node_modules", "coverage", ".nyc_output"];
 function changesOf(cwd) {
-  git(cwd, "add", "-A", "--", ".", ":!node_modules");
+  git(cwd, "add", "-A", "--", ".", ...GENERATED_DIRS.map((d) => `:!${d}`));
   const r = git(cwd, "diff", "--cached", "--name-status", "HEAD");
   return r.out
     .split(/\r?\n/)
