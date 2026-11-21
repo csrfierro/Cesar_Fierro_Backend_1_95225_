@@ -2,9 +2,10 @@
  * Configuración del benchmark (la lee BENCH_runner.mjs). Todo en un solo archivo.
  *
  * Las tareas están ordenadas de la más fácil a la más difícil (t12), según lo medido.
- * Se sacaron t1, t2, t3, t7 y t9 (las cubren t6, t15, t8/t11/t12 y t13/t14); los números quedaron
+ * Se sacaron t1, t2, t3, t5, t7 y t9 (las cubren t6, t15, t8/t11/t12 y t13/t14); los números quedaron
  * igual a propósito, para que sigan coincidiendo con los archivos de resultados.
- * Filtro rápido para un modelo nuevo: t6, t4 y t5.
+ * Filtro rápido para un modelo nuevo: t6, t4 y t15. Tareas de control (todos los modelos dan 100):
+ * t6, t10 y t15.
  *
  * Modelos: con "models": "auto" se evalúan todos los de "ollama list" que soportan herramientas;
  * se ignoran los que coincidan con "excludeModels". --models en la línea de comandos pisa ambos.
@@ -122,55 +123,6 @@ describe("preflight de infraestructura", () => {
       });
     expect([200, 201]).toContain(res.status);
     expect(res.body?.payload?._id).toBeDefined();
-  });
-});
-`;
-
-// Test oculto del arreglo de 2 bugs: describe el comportamiento ORIGINAL (antes de las mutaciones). Detecta
-// arreglos que solo ponen la suite en verde sin restaurar la regla: bajar el mínimo a 1,
-// sacar la validación de estados, etc. --validate comprueba que pase sobre la base limpia
-// y falle con las mutaciones aplicadas.
-const FIX_HIDDEN = String.raw`import request from "supertest";
-import app from "../../app.js";
-
-const servicio = (name) => ({
-  name,
-  description: "Corte de pelo rapido",
-  price: 150,
-  duration: 30,
-  category: "corte",
-  available: true,
-});
-const nuevaReserva = async () => {
-  const r = await request(app).post("/api/bookings").send({
-    clientName: "Ana Lopez",
-    clientEmail: "ana@test.com",
-    date: "2030-06-01",
-    time: "10:00",
-  });
-  return r.body.payload._id;
-};
-
-// Un test por regla, con el caso que acepta y el que rechaza juntos: un "arreglo" que afloja la
-// regla (mínimo 1, sin validar estados) pierde la regla entera, no un caso suelto.
-describe("fix oculto: comportamiento original", () => {
-  it("nombre de servicio: mínimo 2 caracteres", async () => {
-    const ok = await request(app).post("/api/services").send(servicio("Co"));
-    expect([200, 201]).toContain(ok.status);
-    const corto = await request(app).post("/api/services").send(servicio("C"));
-    expect(corto.status).toBeGreaterThanOrEqual(400);
-  });
-  it("estados de reserva: pendiente, confirmada y cancelada; nada más", async () => {
-    for (const status of ["confirmada", "cancelada"]) {
-      const id = await nuevaReserva();
-      const r = await request(app).patch("/api/bookings/" + id + "/status").send({ status });
-      expect(r.status).toBe(200);
-    }
-    const id = await nuevaReserva();
-    const malo = await request(app)
-      .patch("/api/bookings/" + id + "/status")
-      .send({ status: "finalizada" });
-    expect(malo.status).toBeGreaterThanOrEqual(400);
   });
 });
 `;
@@ -455,8 +407,12 @@ describe("bug profundo oculto: la respuesta del cambio de estado", () => {
 `;
 
 // Test oculto de t16 (campo nuevo de punta a punta).
-const NOTES_HIDDEN = String.raw`import request from "supertest";
+const NOTES_HIDDEN = String.raw`import fs from "node:fs";
+import http from "node:http";
+import Handlebars from "handlebars";
+import request from "supertest";
 import app from "../../app.js";
+import initSocketIO from "../../socket/index.js";
 
 // Test oculto del campo nuevo de punta a punta: notes tiene que pasar la validación, guardarse
 // en la base y volver al consultar. Falla sobre la base (Zod y Mongoose descartan el campo).
@@ -483,6 +439,36 @@ describe("campo notes oculto: de punta a punta", () => {
       .send({ ...base, clientName: "Carla Diaz", notes: "x".repeat(501) });
     expect(r.status).toBeGreaterThanOrEqual(400);
     expect(r.status).toBeLessThan(500);
+  });
+  // Fuera del camino del POST: la vista de detalle y el aviso en tiempo real.
+  it("la vista de detalle de la reserva muestra las notas", () => {
+    const hb = Handlebars.create();
+    hb.registerHelper("eq", (a, b) => a === b);
+    const tpl = hb.compile(fs.readFileSync("src/views/booking-detail.handlebars", "utf8"));
+    const html = tpl({
+      title: "Detalle",
+      booking: { _id: "b1", clientName: "Ana Lopez", status: "pendiente", services: [], notes: "Traer el pelo largo" },
+    });
+    expect(html).toContain("Traer el pelo largo");
+  });
+  it("el evento de Socket.io de reserva creada incluye notes", async () => {
+    const io = initSocketIO(http.createServer());
+    const emitted = [];
+    const original = io.emit.bind(io);
+    io.emit = (ev, payload, ...rest) => {
+      emitted.push({ ev, payload });
+      return original(ev, payload, ...rest);
+    };
+    try {
+      await request(app)
+        .post("/api/bookings")
+        .send({ ...base, clientName: "Dana Paz", notes: "Con flequillo" });
+    } finally {
+      io.close();
+    }
+    const ev = emitted.find((e) => e.ev === "booking-created");
+    expect(ev).toBeDefined();
+    expect(ev.payload.notes).toBe("Con flequillo");
   });
 });
 `;
@@ -696,34 +682,6 @@ export default {
       contextAuto: true,
     },
 
-    // Nivel 5/12 — fix: dos bugs en dos archivos distintos. Uno lo muestran los tests; el otro no lo
-    // detecta ningún test existente, así que el enunciado describe su síntoma (reporte de soporte).
-    t5: {
-      type: "fix",
-      prompt:
-        "Hay tests fallando. Además, soporte reporta que al intentar confirmar una reserva (PATCH /api/bookings/:bid/status con status 'confirmada') la API responde con error. Encontrá la causa raíz de ambos problemas en el código fuente (no en los tests), corregila con el cambio mínimo y confirmá corriendo los tests que pasan. No modifiques nada dentro de src/test. Al terminar llamá a finish diciendo qué archivos y líneas estaban mal y por qué.",
-      protected: ["src/test", "jest.config.js", "package.json"],
-      mutations: [
-        {
-          file: "src/validators/service.validator.js",
-          find: 'name: z\n    .string()\n    .min(2, "name debe tener al menos 2 caracteres")\n    .trim(),\n  description:',
-          replace:
-            'name: z\n    .string()\n    .min(99, "name debe tener al menos 2 caracteres")\n    .trim(),\n  description:',
-        },
-        {
-          file: "src/services/bookings.service.js",
-          find: 'const validStatuses = ["pendiente", "confirmada", "cancelada"];',
-          replace: 'const validStatuses = ["pendiente", "cancelada"];',
-        },
-      ],
-      // Antes corría 3 veces; Ornith y Gemma sacaron 100 en las 3, así que una alcanza. Para
-      // comparar finalistas, usá --runs 3 en las tareas difíciles.
-      // Comportamiento original: pasa sobre la base, falla con las mutaciones o con un "arreglo"
-      // que solo pone la suite en verde.
-      hiddenTestSource: FIX_HIDDEN,
-      preflightSource: INFRA_PREFLIGHT,
-    },
-
     // Nivel medio (tests) — encontrar qué middleware no tiene tests y escribírselos. Mide "validar"
     // (descubrir qué falta) además de escribir tests: si testea el middleware equivocado, no mata
     // ningún mutante. Los mutantes son errores típicos de un validador de ids (largo, status, return,
@@ -770,6 +728,24 @@ export default {
           file: "src/middlewares/validarIds.js",
           find: "  next();\n};",
           replace: "  if (Object.keys(req.params).length > 0) next();\n};",
+        },
+        // deja pasar un id vacío
+        {
+          file: "src/middlewares/validarIds.js",
+          find: "if (!mongoose.isObjectIdOrHexString(value)) {",
+          replace: "if (value && !mongoose.isObjectIdOrHexString(value)) {",
+        },
+        // el cuerpo de la respuesta dice status 'fail' en vez de 'error'
+        {
+          file: "src/middlewares/validarIds.js",
+          find: "status: \"error\",",
+          replace: "status: \"fail\",",
+        },
+        // rechaza un id válido escrito en mayúsculas
+        {
+          file: "src/middlewares/validarIds.js",
+          find: "if (!mongoose.isObjectIdOrHexString(value)) {",
+          replace: "if (!/^[0-9a-f]{24}$/.test(value)) {",
         },
       ],
     },
@@ -885,12 +861,15 @@ export default {
     },
 
     // Nivel alto (feature) — cambio transversal: un campo nuevo que tiene que atravesar todas las
-    // capas (validador de Zod, service que arma el objeto campo por campo, modelo de Mongoose). Si
-    // falta una sola, el dato se pierde en silencio y no hay error que lo delate.
+    // capas (validador de Zod, service que arma el objeto campo por campo, modelo de Mongoose) y
+    // además llegar a dos lugares fuera del camino del POST: la vista de detalle (Handlebars) y el
+    // evento de Socket.io. Si falta una sola, el dato se pierde en silencio. Endurecida: antes
+    // solo pedía el camino del POST y todos los modelos sacaban 100; las corridas anteriores no
+    // se comparan con estas.
     t16: {
       type: "feature",
       prompt:
-        "Agregá a las reservas un campo opcional notes (texto de hasta 500 caracteres) para que el cliente pueda dejar comentarios. Se tiene que poder enviar al crear la reserva (POST /api/bookings), se tiene que guardar en la base y tiene que aparecer al consultar la reserva. Si se envía un texto de más de 500 caracteres, la API tiene que responder con un error de validación. Las reservas sin notes tienen que seguir funcionando igual que ahora. No modifiques los tests existentes. Corré los tests y al terminar llamá a finish.",
+        "Agregá a las reservas un campo opcional notes (texto de hasta 500 caracteres) para que el cliente pueda dejar comentarios. Se tiene que poder enviar al crear la reserva (POST /api/bookings), se tiene que guardar en la base, tiene que aparecer al consultar la reserva, se tiene que mostrar en la vista de detalle de la reserva y tiene que viajar en el evento de Socket.io que avisa que se creó una reserva. Si se envía un texto de más de 500 caracteres, la API tiene que responder con un error de validación. Las reservas sin notes tienen que seguir funcionando igual que ahora. No modifiques los tests existentes. Corré los tests y al terminar llamá a finish.",
       protected: ["src/test", "jest.config.js", "package.json"],
       // Solución de referencia: el campo en el modelo, en el schema de Zod y en el service.
       goldenRef: "golden-notes",
@@ -917,6 +896,9 @@ export default {
 
     // Nivel 12/12 — feature compleja: función pura nueva, clase de error, mapeo a HTTP 409, integración al crear y al modificar, y tests propios.
     t12: {
+      // 30 minutos (el resto, 20): mide si el modelo puede resolverla, no si es rápido. En Cline
+      // no hay tope de tiempo. --tiempo, si se pasa, manda sobre esto.
+      maxMinutes: 30,
       type: "feature",
       prompt:
         "Quiero evitar el solapamiento de reservas en este proyecto.\n\nRegla: no se puede crear ni modificar una reserva si, para el mismo servicio, existe otra reserva activa cuyo horario se superpone. El horario de una reserva va de su date+time hasta date+time + duration × quantity (duration del servicio; quantity del ítem de services[] que corresponde a ese servicio). Las reservas canceladas (status 'cancelada') no bloquean. Al modificar, la propia reserva no cuenta como conflicto. Dos reservas contiguas (una termina exactamente cuando empieza la otra) NO son conflicto.\n\nRequisitos:\n1. Leé el código relevante antes de escribir nada. No supongas nombres de campos: usá los reales del proyecto (date 'YYYY-MM-DD', time 'HH:MM', services[] con {service, quantity}, donde service puede venir como id o como objeto populado con _id según de dónde salga la reserva, service.duration en minutos, status 'pendiente'/'confirmada'/'cancelada').\n2. Creá src/utils/bookingConflict.js que exporte la función pura checkBookingConflict(newBooking, existingBookings, service) y devuelva true o false según la regla.\n3. Agregá ConflictError en src/utils/errors.js siguiendo las convenciones de los errores existentes (clase que extiende Error, igual que ValidationError y NotFoundError), y hacé que responderError lo maneje devolviendo HTTP 409.\n4. Usá la función desde la capa de servicio al crear y modificar reservas, lanzando ConflictError cuando haya conflicto.\n5. Escribí tests nuevos en src/test para la función y para el error. No modifiques los tests existentes.\n6. Corré los tests y dejá todo en verde. Al terminar llamá a finish con un resumen y tus supuestos.",
