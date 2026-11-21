@@ -1208,7 +1208,11 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
       [...factual.matchAll(/[\w.\-/\\]+\.(?:m?js|json|handlebars)\b/g)]
         // res.json(), express.json(): son llamadas a métodos, no archivos
         .filter((m) => factual[m.index + m[0].length] !== "(")
-        .map((m) => m[0].split(/[\\/]/).pop()),
+        // Patrones con comodín ("**/test/**/*.test.js") no nombran un archivo concreto.
+        .filter((m) => factual[m.index - 1] !== "*")
+        .map((m) => m[0].split(/[\\/]/).pop())
+        // Una extensión sola (".test.js") tampoco es un archivo.
+        .filter((name) => /^[^.]+\./.test(name)),
     ),
   ];
   const isPackage = (f) => {

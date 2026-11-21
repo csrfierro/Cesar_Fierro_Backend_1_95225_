@@ -505,8 +505,6 @@ export default {
       presence_penalty: 0,
       repeat_penalty: 1.0,
     },
-    // Ficha de Gemma 4: la misma configuración para todos los usos.
-    "gemma-4": { temperature: 1.0, top_p: 0.95, top_k: 64 },
   },
   // Tope de tokens generados por paso, razonamiento incluido: un paso desbocado se corta en vez
   // de comerse el contexto y los minutos de la corrida. 0 = sin tope.
