@@ -892,6 +892,8 @@ export default {
       prompt:
         "Agregá a las reservas un campo opcional notes (texto de hasta 500 caracteres) para que el cliente pueda dejar comentarios. Se tiene que poder enviar al crear la reserva (POST /api/bookings), se tiene que guardar en la base y tiene que aparecer al consultar la reserva. Si se envía un texto de más de 500 caracteres, la API tiene que responder con un error de validación. Las reservas sin notes tienen que seguir funcionando igual que ahora. No modifiques los tests existentes. Corré los tests y al terminar llamá a finish.",
       protected: ["src/test", "jest.config.js", "package.json"],
+      // Solución de referencia: el campo en el modelo, en el schema de Zod y en el service.
+      goldenRef: "golden-notes",
       hiddenTestSource: NOTES_HIDDEN,
       preflightSource: INFRA_PREFLIGHT,
     },
