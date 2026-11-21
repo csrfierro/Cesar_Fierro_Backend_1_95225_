@@ -17,6 +17,8 @@
  * Otras opciones:
  *   --agents                  crea/actualiza en Ollama los modelos "<clave>-agent" con el muestreo de
  *                             modelOptions, ctx y maxTokensPerStep (para usarlos en Cline); no corre tareas
+ *   --tiempo N                tope de minutos por corrida solo para esta ejecución (pisa maxMinutes de
+ *                             la config; también --minutes). Queda anotado en el CSV (maxMinutes)
  *   --seed N|random           semilla de la primera corrida (las siguientes usan N+1, N+2...).
  *                             Por defecto, al azar (queda anotada en el encabezado y en el CSV);
  *                             fijala para repetir una corrida o comparar dos configuraciones
@@ -111,7 +113,10 @@ const optionsFor = (model) => {
 // Tope de tokens generados por paso (incluye el razonamiento): corta un paso desbocado antes de
 // que se coma todo el contexto y el tiempo de la corrida. 0 = sin tope.
 const MAX_TOKENS_STEP = Number(cfg.maxTokensPerStep || 0);
-const MAX_MIN = Number(cfg.maxMinutes || 20);
+// Tope de minutos por corrida. --tiempo N (o --minutes N) lo pisa solo para esa ejecución, sin
+// tocar la config; el CSV lo anota en cada fila, porque resultados con topes distintos no se comparan.
+const TIME_ARG = args.tiempo ?? args.minutes;
+const MAX_MIN = Number(TIME_ARG ?? cfg.maxMinutes ?? 20);
 const MAX_STEPS = Number(cfg.maxSteps || 40);
 // Corta la corrida si el modelo repite esta cantidad de llamadas que ya había hecho sin haber
 // cambiado nada en el medio (releer los mismos archivos, repetir búsquedas), o si repite esta
@@ -2031,6 +2036,8 @@ async function syncAgents() {
 
 /* ---------------- principal ---------------- */
 async function main() {
+  if (!(MAX_MIN > 0))
+    die(`--tiempo tiene que ser un número de minutos mayor que 0 (recibí: ${TIME_ARG}).`);
   if (!SEED_IS_RANDOM && !Number.isInteger(BASE_SEED))
     die(`--seed tiene que ser un número entero o "random" (recibí: ${SEED_SETTING}).`);
   if (args.agents) return syncAgents();
@@ -2060,7 +2067,7 @@ async function main() {
   const outDir = path.resolve(HERE, "BENCH_results", stamp);
   fs.mkdirSync(outDir, { recursive: true });
   console.log(
-    `Commit base: ${ref.slice(0, 8)} | pasadas ${CLI_RUNS ? CLI_RUNS + " (--runs)" : RUNS} | ctx ${CTX} | think ${THINK === null ? "por defecto" : THINK} | máx ${MAX_MIN} min / ${MAX_STEPS} pasos`,
+    `Commit base: ${ref.slice(0, 8)} | pasadas ${CLI_RUNS ? CLI_RUNS + " (--runs)" : RUNS} | ctx ${CTX} | think ${THINK === null ? "por defecto" : THINK} | máx ${MAX_MIN} min${TIME_ARG !== undefined ? " (--tiempo)" : ""} / ${MAX_STEPS} pasos`,
   );
   console.log(
     `Semilla inicial: ${BASE_SEED} (${SEED_IS_RANDOM ? "al azar; para repetir esta tanda: --seed " + BASE_SEED : "fija"})`,
@@ -2125,6 +2132,7 @@ async function main() {
             task: id,
             run: r,
             startedAt: clock(runStart),
+            maxMinutes: MAX_MIN,
             endedBy: a.m.endedBy,
             error: a.m.error,
             seconds: Math.round(a.seconds),
