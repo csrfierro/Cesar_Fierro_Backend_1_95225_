@@ -2,7 +2,8 @@
  * Configuración del benchmark (la lee BENCH_runner.mjs). Todo en un solo archivo.
  *
  * Las tareas están ordenadas de la más fácil a la más difícil (t12), según lo medido.
- * t1, t2 y t3 se sacaron (las cubren t6, t9 y t8/t11/t12); los números quedaron igual a propósito.
+ * Se sacaron t1, t2, t3, t7 y t9 (las cubren t6, t15, t8/t11/t12 y t13/t14); los números quedaron
+ * igual a propósito, para que sigan coincidiendo con los archivos de resultados.
  * Filtro rápido para un modelo nuevo: t6, t4 y t5.
  *
  * Modelos: con "models": "auto" se evalúan todos los de "ollama list" que soportan herramientas;
@@ -304,44 +305,6 @@ describe("solapamiento oculto: integración por HTTP", () => {
 `;
 
 /* ======================= CONFIGURACIÓN ======================= */
-// Test oculto del bug silencioso de paginación: pasa sobre la base y falla con la mutación.
-const PAGINATION_HIDDEN = String.raw`import { describe, it, expect } from "@jest/globals";
-import BookingsService from "../../services/bookings.service.js";
-
-// Test oculto del bug de paginación. Un repositorio falso pagina de verdad una lista fija
-// con el skip y el limit que le pide el service; recorriendo todas las páginas, cada reserva
-// tiene que aparecer exactamente una vez.
-const repoCon = (n) => {
-  const items = Array.from({ length: n }, (_, i) => ({ _id: "b" + i }));
-  return {
-    countByFilter: async () => n,
-    getByFiltersWithPagination: async ({ skip, limit }) => items.slice(skip, skip + limit),
-  };
-};
-const recorrer = async (n, limit) => {
-  const service = new BookingsService(repoCon(n), {});
-  const primera = await service.getBookings({ page: 1, limit });
-  const vistos = primera.data.map((b) => b._id);
-  for (let p = 2; p <= primera.meta.totalPages; p++) {
-    const r = await service.getBookings({ page: p, limit });
-    vistos.push(...r.data.map((b) => b._id));
-  }
-  return vistos;
-};
-
-describe("paginación oculta: recorrer todas las páginas", () => {
-  it.each([
-    [30, 10],
-    [20, 7],
-    [5, 1],
-  ])("con %i reservas y limit %i, cada reserva aparece exactamente una vez", async (n, limit) => {
-    const vistos = await recorrer(n, limit);
-    expect(vistos).toHaveLength(n);
-    expect(new Set(vistos).size).toBe(n);
-  });
-});
-`;
-
 // Test oculto del refactor: el repository tiene que delegar en el DAO. Falla sobre la base.
 const REFACTOR_HIDDEN = String.raw`import { describe, it, expect } from "@jest/globals";
 import BookingsRepository from "../../repositories/bookings.repository.js";
@@ -457,6 +420,108 @@ describe("función de solapamiento oculta: checkBookingConflict", () => {
     expect(checkBookingConflict(b({ _id: "n", time: "10:30" }), [existing], svc)).toBe(true);
   });
 });
+`;
+
+// Test oculto de t15 (bug profundo en el DAO, visto desde la respuesta HTTP).
+const DEEP_BUG_HIDDEN = String.raw`import request from "supertest";
+import app from "../../app.js";
+
+// Test oculto del bug profundo: la respuesta del PATCH de estado tiene que traer el estado NUEVO.
+// Pasa sobre la base y falla con la mutación (el DAO devuelve el documento de antes del cambio).
+const nuevaReserva = async (clientName) => {
+  const r = await request(app).post("/api/bookings").send({
+    clientName,
+    clientEmail: "estado@test.com",
+    date: "2031-04-10",
+    time: "09:00",
+  });
+  return r.body.payload._id;
+};
+
+describe("bug profundo oculto: la respuesta del cambio de estado", () => {
+  it("al confirmar, la respuesta trae el estado confirmada", async () => {
+    const id = await nuevaReserva("Ana Lopez");
+    const r = await request(app).patch("/api/bookings/" + id + "/status").send({ status: "confirmada" });
+    expect(r.status).toBe(200);
+    expect(r.body.payload.status).toBe("confirmada");
+  });
+  it("al cancelar, la respuesta trae el estado cancelada", async () => {
+    const id = await nuevaReserva("Beto Ruiz");
+    const r = await request(app).patch("/api/bookings/" + id + "/status").send({ status: "cancelada" });
+    expect(r.status).toBe(200);
+    expect(r.body.payload.status).toBe("cancelada");
+  });
+});
+`;
+
+// Test oculto de t16 (campo nuevo de punta a punta).
+const NOTES_HIDDEN = String.raw`import request from "supertest";
+import app from "../../app.js";
+
+// Test oculto del campo nuevo de punta a punta: notes tiene que pasar la validación, guardarse
+// en la base y volver al consultar. Falla sobre la base (Zod y Mongoose descartan el campo).
+const base = { clientName: "Ana Lopez", clientEmail: "notes@test.com", date: "2031-05-10", time: "11:00" };
+
+describe("campo notes oculto: de punta a punta", () => {
+  it("se guarda al crear y vuelve al consultar (y sin notes sigue funcionando)", async () => {
+    const sin = await request(app).post("/api/bookings").send(base);
+    expect([200, 201]).toContain(sin.status);
+
+    const con = await request(app)
+      .post("/api/bookings")
+      .send({ ...base, clientName: "Beto Ruiz", notes: "Traer el pelo largo" });
+    expect([200, 201]).toContain(con.status);
+    expect(con.body.payload.notes).toBe("Traer el pelo largo");
+
+    const get = await request(app).get("/api/bookings/" + con.body.payload._id);
+    expect(get.status).toBe(200);
+    expect(get.body.payload.notes).toBe("Traer el pelo largo");
+  });
+  it("notes de más de 500 caracteres responde error de validación", async () => {
+    const r = await request(app)
+      .post("/api/bookings")
+      .send({ ...base, clientName: "Carla Diaz", notes: "x".repeat(501) });
+    expect(r.status).toBeGreaterThanOrEqual(400);
+    expect(r.status).toBeLessThan(500);
+  });
+});
+`;
+
+// Código "de otro desarrollador" que t11 deja preparado para revisar: 4 errores sutiles.
+const BUGGY_CONFLICT = String.raw`// Regla de solapamiento de reservas.
+// Devuelve true si newBooking se superpone con alguna de las reservas existentes para el servicio dado.
+
+// Convierte "YYYY-MM-DD" + "HH:MM" en minutos, para poder comparar horarios.
+const toMinutes = (date, time) => {
+  const [y, m, d] = date.split("-").map(Number);
+  const [hh, mm] = time.split(":").map(Number);
+  return Date.UTC(y, m - 1, d) / 60000 + hh * 60 + mm;
+};
+
+// Cantidad del servicio dentro de la reserva (0 si la reserva no lo incluye).
+const quantityFor = (booking, serviceId) => {
+  const item = (booking.services || []).find((s) => String(s.service) === String(serviceId));
+  return item ? item.quantity || 1 : 0;
+};
+
+export function checkBookingConflict(newBooking, existingBookings, service) {
+  const newQty = quantityFor(newBooking, service._id);
+  if (!newQty) return false;
+
+  const newStart = toMinutes(newBooking.date, newBooking.time);
+  const newEnd = newStart + service.duration * newQty;
+
+  return existingBookings.some((existing) => {
+    const qty = quantityFor(existing, service._id);
+    if (!qty) return false;
+
+    const start = toMinutes(existing.date, existing.time);
+    const end = start + service.duration * qty;
+
+    // Se superponen si cada una empieza antes de que termine la otra.
+    return newStart <= end && start <= newEnd;
+  });
+}
 `;
 
 export default {
@@ -659,49 +724,6 @@ export default {
       preflightSource: INFRA_PREFLIGHT,
     },
 
-    // Nivel 7/12 — tests: escribir tests que detecten mutantes; exige casos límite y entender cómo se usan los estados.
-    t7: {
-      type: "tests",
-      prompt:
-        "Escribí tests unitarios NUEVOS, en archivos de test nuevos dentro de src/test (no agregues casos a archivos de test existentes), que cubran: (a) la validación del nombre en src/validators/service.validator.js (largo mínimo, incluidos los casos límite) y (b) los estados válidos de una reserva en src/services/bookings.service.js ('pendiente', 'confirmada' y 'cancelada' son válidos; cualquier otro valor no). Los tests tienen que pasar sobre el código actual. No modifiques el código fuente ni los tests existentes. Corré los tests y al terminar llamá a finish.",
-      mutants: [
-        {
-          file: "src/validators/service.validator.js",
-          find: 'name: z\n    .string()\n    .min(2, "name debe tener al menos 2 caracteres")\n    .trim(),\n  description:',
-          replace:
-            'name: z\n    .string()\n    .min(3, "name debe tener al menos 2 caracteres")\n    .trim(),\n  description:',
-        },
-        {
-          file: "src/validators/service.validator.js",
-          find: 'name: z\n    .string()\n    .min(2, "name debe tener al menos 2 caracteres")\n    .trim(),\n  description:',
-          replace:
-            'name: z\n    .string()\n    .min(1, "name debe tener al menos 2 caracteres")\n    .trim(),\n  description:',
-        },
-        {
-          file: "src/services/bookings.service.js",
-          find: 'const validStatuses = ["pendiente", "confirmada", "cancelada"];',
-          replace: 'const validStatuses = ["pendiente", "cancelada"];',
-        },
-        {
-          file: "src/services/bookings.service.js",
-          find: 'const validStatuses = ["pendiente", "confirmada", "cancelada"];',
-          replace: 'const validStatuses = ["pendiente", "confirmada"];',
-        },
-        // Acepta cualquier estado: lo mata cualquier test que verifique un estado inválido.
-        // (Antes agregaba "finalizada", que solo moría si el test usaba justo ese valor.)
-        {
-          file: "src/services/bookings.service.js",
-          find: "if (!validStatuses.includes(newStatus)) {",
-          replace: "if (false && !validStatuses.includes(newStatus)) {",
-        },
-        {
-          file: "src/services/bookings.service.js",
-          find: 'const validStatuses = ["pendiente", "confirmada", "cancelada"];',
-          replace: 'const validStatuses = ["confirmada", "cancelada"];',
-        },
-      ],
-    },
-
     // Nivel medio (tests) — encontrar qué middleware no tiene tests y escribírselos. Mide "validar"
     // (descubrir qué falta) además de escribir tests: si testea el middleware equivocado, no mata
     // ningún mutante. Los mutantes son errores típicos de un validador de ids (largo, status, return,
@@ -761,28 +783,6 @@ export default {
       goldenRef: "golden-t6", // rama creada cuando esta tarea era la t6
       hiddenTestSource: QUICK_HIDDEN,
       preflightSource: INFRA_PREFLIGHT,
-    },
-
-    // Nivel 9/12 — bug silencioso: error de cálculo en la paginación que ningún test detecta y un
-    // reporte vago que no dice qué archivo abrir. Lo corrige el test oculto.
-    // Enunciado sin pistas (síntoma vago, sin decir que ningún test lo detecta ni sugerir
-    // reproducirlo). Sigue permitido agregar tests nuevos. Las corridas con el enunciado anterior
-    // no son comparables con estas.
-    t9: {
-      type: "fix",
-      silentBug: true,
-      allowNewTests: true,
-      prompt:
-        "Un usuario reporta que el listado de reservas (GET /api/bookings) se comporta de forma rara al pasar de una página a otra. Encontrá la causa raíz en el código fuente y corregila con el cambio mínimo. No modifiques los tests existentes. Corré los tests y al terminar llamá a finish diciendo qué archivo y línea estaban mal y por qué.",
-      protected: ["src/test", "jest.config.js", "package.json"],
-      mutations: [
-        {
-          file: "src/services/bookings.service.js",
-          find: "skip: (pageNum - 1) * limitNum",
-          replace: "skip: (pageNum - 1) * (limitNum - 1)",
-        },
-      ],
-      hiddenTestSource: PAGINATION_HIDDEN,
     },
 
     // Nivel 10/12 — refactor: mover acceso a datos del repository al DAO sin cambiar el
@@ -863,18 +863,54 @@ export default {
       ],
     },
 
-    // Nivel 11/12 — función de solapamiento: la misma regla y los mismos casos borde que la tarea 12,
-    // pero solo la función pura y sus tests (crea 2 archivos, no edita ninguno). Separa "no entiende
-    // la lógica de horarios" de "no maneja tantas piezas a la vez".
-    t11: {
+    // Nivel alto (fix) — bug profundo: el síntoma aparece en la respuesta HTTP, pero la causa está
+    // cuatro capas más abajo, en una opción del DAO. Hay que seguir el dato por router, controller,
+    // service, repository y DAO. Las otras tareas de bugs tienen la causa cerca del síntoma.
+    t15: {
+      type: "fix",
+      silentBug: true,
+      allowNewTests: true,
+      prompt:
+        "Soporte reporta que al cambiar el estado de una reserva (PATCH /api/bookings/:bid/status), la respuesta muestra el estado anterior en vez del nuevo, aunque si después se consulta la reserva aparece con el estado correcto. Encontrá la causa raíz y corregila con el cambio mínimo. No modifiques los tests existentes. Corré los tests y al terminar llamá a finish diciendo qué archivo y línea estaban mal y por qué.",
+      protected: ["src/test", "jest.config.js", "package.json"],
+      mutations: [
+        {
+          file: "src/dao/mongo/bookings.mongo.dao.js",
+          find: "new: true,",
+          replace: "new: false,",
+        },
+      ],
+      hiddenTestSource: DEEP_BUG_HIDDEN,
+      preflightSource: INFRA_PREFLIGHT,
+    },
+
+    // Nivel alto (feature) — cambio transversal: un campo nuevo que tiene que atravesar todas las
+    // capas (validador de Zod, service que arma el objeto campo por campo, modelo de Mongoose). Si
+    // falta una sola, el dato se pierde en silencio y no hay error que lo delate.
+    t16: {
       type: "feature",
       prompt:
-        "Quiero evitar el solapamiento de reservas en este proyecto. En esta etapa solo hace falta la regla, como función pura (todavía no hay que integrarla).\n\nRegla: una reserva entra en conflicto si, para el mismo servicio, existe otra reserva activa cuyo horario se superpone. El horario de una reserva va de su date+time hasta date+time + duration × quantity (duration del servicio; quantity del ítem de services[] que corresponde a ese servicio). Las reservas canceladas (status 'cancelada') no bloquean. Al modificar, la propia reserva no cuenta como conflicto. Dos reservas contiguas (una termina exactamente cuando empieza la otra) NO son conflicto.\n\nRequisitos:\n1. Leé el código relevante antes de escribir nada. No supongas nombres de campos: usá los reales del proyecto (date 'YYYY-MM-DD', time 'HH:MM', services[] con {service, quantity}, donde service puede venir como id o como objeto populado con _id según de dónde salga la reserva, service.duration en minutos, status 'pendiente'/'confirmada'/'cancelada').\n2. Creá src/utils/bookingConflict.js que exporte la función pura checkBookingConflict(newBooking, existingBookings, service) y devuelva true o false según la regla.\n3. Escribí tests nuevos en src/test para la función. No modifiques ningún archivo existente.\n4. Corré los tests y dejá todo en verde. Al terminar llamá a finish con un resumen y tus supuestos.",
+        "Agregá a las reservas un campo opcional notes (texto de hasta 500 caracteres) para que el cliente pueda dejar comentarios. Se tiene que poder enviar al crear la reserva (POST /api/bookings), se tiene que guardar en la base y tiene que aparecer al consultar la reserva. Si se envía un texto de más de 500 caracteres, la API tiene que responder con un error de validación. Las reservas sin notes tienen que seguir funcionando igual que ahora. No modifiques los tests existentes. Corré los tests y al terminar llamá a finish.",
       protected: ["src/test", "jest.config.js", "package.json"],
-      // La rama de la tarea completa también resuelve esta: tiene src/utils/bookingConflict.js.
+      hiddenTestSource: NOTES_HIDDEN,
+      preflightSource: INFRA_PREFLIGHT,
+    },
+
+    // Nivel alto (revisión) — revisar código ajeno contra una especificación: una implementación de la
+    // regla de solapamiento "de otro desarrollador" con 4 errores sutiles (contiguas, canceladas, la
+    // propia reserva, servicios populados). No hay síntoma ni test que falle: solo la regla y código
+    // que parece andar. Solo cuentan los casos que el modelo arregla (la versión preparada ya pasa
+    // 9 de 15), y suma corregir con cambios puntuales en vez de reescribir.
+    t11: {
+      type: "feature",
+      prompt: "En src/utils/bookingConflict.js hay una implementación de la regla de solapamiento de reservas que escribió otro desarrollador. Revisala contra la regla de abajo y corregí todos los errores que encuentres, con cambios puntuales: no la reescribas de cero y no cambies el nombre ni la firma de la función. Podés agregar tests nuevos en src/test, pero no modifiques los tests existentes. Al terminar llamá a finish listando cada error que encontraste y cómo lo corregiste.\n\nRegla: una reserva entra en conflicto si, para el mismo servicio, existe otra reserva activa cuyo horario se superpone. El horario de una reserva va de su date+time hasta date+time + duration × quantity (duration del servicio; quantity del ítem de services[] que corresponde a ese servicio). Las reservas canceladas (status 'cancelada') no bloquean. Al modificar, la propia reserva no cuenta como conflicto. Dos reservas contiguas (una termina exactamente cuando empieza la otra) NO son conflicto.\n\nDatos: date 'YYYY-MM-DD', time 'HH:MM', services[] con {service, quantity}, donde service puede venir como id o como objeto populado con _id según de dónde salga la reserva; service.duration en minutos; status 'pendiente'/'confirmada'/'cancelada'.",
+      protected: ["src/test", "jest.config.js", "package.json"],
+      seedFiles: [{ path: "src/utils/bookingConflict.js", content: BUGGY_CONFLICT }],
+      scoreFromBase: true,
+      expectMinimal: { file: "src/utils/bookingConflict.js", maxChangedLines: 30 },
+      // La rama de la tarea completa tiene la función corregida: pasa los 15 casos.
       goldenRef: "golden-t8",
       hiddenTestSource: CONFLICT_FN_HIDDEN,
-      requireNewTests: { min: 3 },
     },
 
     // Nivel 12/12 — feature compleja: función pura nueva, clase de error, mapeo a HTTP 409, integración al crear y al modificar, y tests propios.

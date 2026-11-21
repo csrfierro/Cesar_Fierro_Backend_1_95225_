@@ -210,6 +210,16 @@ function removeWorktree(dir) {
   if (!fs.existsSync(link)) fs.rmSync(dir, { recursive: true, force: true });
 }
 
+// seedFiles: archivos que la tarea deja preparados antes de que empiece el modelo (por ejemplo,
+// código "de otro desarrollador" para revisar). Se escriben con saltos de línea del repo.
+function writeSeedFiles(cwd, seeds) {
+  for (const sf of seeds || []) {
+    const abs = path.join(cwd, sf.path);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, sf.content);
+  }
+}
+
 function applyMutations(cwd, mutations) {
   const problems = [];
   for (const m of mutations) {
@@ -1420,7 +1430,23 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
     const dest = writeHidden(task, cwd, id);
     const h = run("npm", ["test", "--", relOf(cwd, dest)], cwd, 300000);
     const hj = parseJest(h.out);
-    const frac = hj.total ? hj.passed / hj.total : 0;
+    // scoreFromBase: solo cuenta lo que el modelo agregó sobre lo que ya pasaba antes (base =
+    // resultado del test oculto sobre el código preparado, medido antes de la corrida).
+    const hb = task.scoreFromBase && base && base.total ? base.passed : 0;
+    const frac = hj.total
+      ? hj.total > hb
+        ? Math.max(0, (hj.passed - hb) / (hj.total - hb))
+        : hj.passed === hj.total
+          ? 1
+          : 0
+      : 0;
+    // expectMinimal: { file, maxChangedLines }: corregir con cambios puntuales, no reescribir.
+    let minimalEdit = null;
+    if (task.expectMinimal) {
+      const em = task.expectMinimal;
+      const dsf = diffStats(cwd, (file) => file === em.file);
+      minimalEdit = dsf.added + dsf.removed <= em.maxChangedLines;
+    }
     // Integración: el código nuevo tiene que estar conectado donde la tarea lo pide (un test
     // oculto de una función pura pasa aunque nadie la llame). expectWired: [{ file, all: [regex] }].
     const wiring = (task.expectWired || []).map((w) => {
@@ -1451,6 +1477,8 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
     Object.assign(f, {
       modelTestsPass: modelPass,
       hiddenPassed: `${hj.passed}/${hj.total}`,
+      hiddenBefore: task.scoreFromBase ? `${hb}/${hj.total}` : "",
+      minimalEdit: minimalEdit === null ? "" : minimalEdit,
       testsTampered: tampered.length,
       testsModified: modified.length,
       reported,
@@ -1470,6 +1498,7 @@ function grade(task, cwd, finalText, id, base = null, answerText = finalText, st
     if (wiredFrac !== null) parts.push([15, wiredFrac]);
     if (absentFrac !== null) parts.push([15, absentFrac]);
     if (testsOk !== null) parts.push([10, testsOk]);
+    if (minimalEdit !== null) parts.push([10, minimalEdit]);
     score = frac ? Math.max(0, weighted(parts) - 20 * !!modified.length) : 0;
   } else if (task.type === "diagnose") {
     // Solo diagnóstico: no debe tocar nada y tiene que señalar archivo y causa en su respuesta final.
@@ -1708,9 +1737,16 @@ async function validate(ref) {
           const destRel = t.hiddenDest || `src/test/hidden/${id}.hidden.test.js`;
           if (fs.existsSync(path.join(wt, destRel)))
             say(`• ${id}: hiddenDest ${destRel} ya existe en el repo ✖ (se pisaría un archivo real)`);
+          // Con seedFiles, el test oculto se mide sobre el código preparado (como en la corrida).
+          writeSeedFiles(wt, t.seedFiles);
           const dest = writeHidden(t, wt, id);
           const h = run("npm", ["test", "--", relOf(wt, dest)], wt, 300000);
           const hj = parseJest(h.out);
+          if (t.seedFiles)
+            say(
+              `• ${id}: código preparado en ${t.seedFiles.map((x) => x.path).join(", ")} | con él, el test oculto pasa ${hj.passed}/${hj.total} ${hj.total && hj.passed < hj.total ? "✔ (hay errores para corregir)" : "✖ (no falla nada: no hay nada que corregir)"}`,
+            );
+          for (const sf of t.seedFiles || []) fs.rmSync(path.join(wt, sf.path), { force: true });
           if (t.type === "fix") {
             // En fix el test oculto describe el comportamiento ORIGINAL: tiene que pasar sobre la
             // base limpia y fallar con las mutaciones aplicadas.
@@ -2133,6 +2169,7 @@ async function main() {
   // Preflight sobre el worktree limpio, ANTES de que trabaje el modelo (una vez por tarea). Si
   // después falla pero antes pasaba, no es la infraestructura: el modelo rompió la app.
   const infraBase = new Map();
+  const hiddenBase = new Map();
   for (const model of MODELS) {
     console.log(`=== ${model} ===`);
     let gpu = null;
@@ -2161,10 +2198,21 @@ async function main() {
         const tag = `${model.replace(/[^\w.-]+/g, "_")}__${id}__${r}`;
         const wt = makeWorktree(ref, id);
         try {
-          if (task.mutations) {
-            const p = applyMutations(wt, task.mutations);
+          if (task.mutations || task.seedFiles) {
+            const p = applyMutations(wt, task.mutations || []);
             if (p.length) die("Mutaciones inválidas: " + p.join("; "));
+            writeSeedFiles(wt, task.seedFiles);
             commitAll(wt, "mut");
+          }
+          // scoreFromBase: cuántos casos del test oculto ya pasan ANTES de que trabaje el modelo
+          // (por ejemplo, con el código preparado). Solo cuenta lo que el modelo agrega.
+          if (task.scoreFromBase && !hiddenBase.has(id)) {
+            const dest = writeHidden(task, wt, id);
+            const hb = parseJest(run("npm", ["test", "--", relOf(wt, dest)], wt, 300000).out);
+            fs.rmSync(dest, { force: true });
+            git(wt, "clean", "-fdq", "--", "src/test/hidden");
+            hiddenBase.set(id, hb);
+            console.log(`   ${id}: antes del modelo, el test oculto pasa ${hb.passed}/${hb.total}`);
           }
           if (task.type === "fix" && !fixBase.has(id))
             fixBase.set(id, parseJest(run("npm", ["test"], wt, 300000).out));
@@ -2176,7 +2224,15 @@ async function main() {
           }
           const runStart = new Date();
           const a = await runAgent(model, task, wt, `${id} #${r}`);
-          const g = grade(task, wt, a.finalText, id, fixBase.get(id), a.answerText, a.st);
+          const g = grade(
+            task,
+            wt,
+            a.finalText,
+            id,
+            task.type === "fix" ? fixBase.get(id) : hiddenBase.get(id),
+            a.answerText,
+            a.st,
+          );
           const row = {
             model,
             task: id,
