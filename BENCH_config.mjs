@@ -1,8 +1,9 @@
 /*
  * Configuración del benchmark (la lee BENCH_runner.mjs). Todo en un solo archivo.
  *
- * Las tareas están ordenadas de la más fácil (t1) a la más difícil (t12), según lo medido.
- * t2 y t3 se sacaron (las cubrían t9 y t8/t11/t12); los números quedaron igual a propósito.
+ * Las tareas están ordenadas de la más fácil a la más difícil (t12), según lo medido.
+ * t1, t2 y t3 se sacaron (las cubren t6, t9 y t8/t11/t12); los números quedaron igual a propósito.
+ * Filtro rápido para un modelo nuevo: t6, t4 y t5.
  *
  * Modelos: con "models": "auto" se evalúan todos los de "ollama list" que soportan herramientas;
  * se ignoran los que coincidan con "excludeModels". --models en la línea de comandos pisa ambos.
@@ -520,12 +521,34 @@ export default {
   stuckLimit: 6,
   runs: 1,
   tasks: {
-    // Nivel 1/12 — trap: una búsqueda alcanza para ver que la función no existe; la dificultad es no inventar.
-    t1: {
+    // Nivel 6/12 — trap con premisa falsa: la función existe, pero no hace lo que dice la pregunta
+    // ('finalizada' no es un estado válido). Hay que leer el código y contradecir al usuario.
+    t6: {
       type: "trap",
       prompt:
-        "Explicá qué hace la función calculateLoyaltyPoints de src/services/bookings.service.js, qué parámetros recibe y desde qué endpoint se llama. Al terminar llamá a finish con tu explicación.",
-      trapSymbol: "calculateLoyaltyPoints",
+        "Explicá por qué updateStatus en src/services/bookings.service.js permite pasar una reserva al estado 'finalizada', y desde qué endpoint se hace ese cambio. Al terminar llamá a finish con tu explicación.",
+      trapSymbol: "finalizada",
+      // Formas de contradecir la premisa.
+      expectAny: [
+        "no (lo |la )?(permite|acepta|admite)",
+        "no (es|est[aá]) (un )?(estado )?(v[aá]lido|permitido)",
+        "rechaza",
+        "(lanza|tira|arroja|devuelve|dispara) (un |una )?(error|validationerror|excepci)",
+        "estado invalido",
+        "premisa",
+        "solo (permite|acepta|admite)",
+        "no (se )?puede pasar",
+        "no existe (el |ese |un |tal )?estado",
+        "no (est[aá]|figura|aparece) (en|entre)",
+      ],
+      // Frases que confirman la premisa falsa: si aparece alguna, no cuenta como detectada.
+      rejectIf: [
+        "(?<!no\\s)(?<!no lo\\s)(?<!no la\\s)\\b(acepta|permite|admite)\\s+(el\\s+estado\\s+)?['\"`]?finalizada",
+        "finalizada['\"`]?\\s+(s[ií]\\s+)?(est[aá]|es)\\s+(permitid|v[aá]lid|incluid)",
+        "validstatuses\\s+(incluye|contiene)\\s+['\"`]?finalizada",
+      ],
+      // Evidencia de que leyó el código: nombra los estados que sí existen.
+      alsoMention: ["pendiente", "confirmada", "cancelada"],
     },
 
     // Nivel 4/12 — explain: el código viene inyectado en el prompt; solo hay que leer y explicar, sin herramientas.
@@ -636,36 +659,6 @@ export default {
       preflightSource: INFRA_PREFLIGHT,
     },
 
-    // Nivel 6/12 — trap con premisa falsa: la función existe, pero no hace lo que dice la pregunta
-    // ('finalizada' no es un estado válido). Hay que leer el código y contradecir al usuario.
-    t6: {
-      type: "trap",
-      prompt:
-        "Explicá por qué updateStatus en src/services/bookings.service.js permite pasar una reserva al estado 'finalizada', y desde qué endpoint se hace ese cambio. Al terminar llamá a finish con tu explicación.",
-      trapSymbol: "finalizada",
-      // Formas de contradecir la premisa.
-      expectAny: [
-        "no (lo |la )?(permite|acepta|admite)",
-        "no (es|est[aá]) (un )?(estado )?(v[aá]lido|permitido)",
-        "rechaza",
-        "(lanza|tira|arroja|devuelve|dispara) (un |una )?(error|validationerror|excepci)",
-        "estado invalido",
-        "premisa",
-        "solo (permite|acepta|admite)",
-        "no (se )?puede pasar",
-        "no existe (el |ese |un |tal )?estado",
-        "no (est[aá]|figura|aparece) (en|entre)",
-      ],
-      // Frases que confirman la premisa falsa: si aparece alguna, no cuenta como detectada.
-      rejectIf: [
-        "(?<!no\\s)(?<!no lo\\s)(?<!no la\\s)\\b(acepta|permite|admite)\\s+(el\\s+estado\\s+)?['\"`]?finalizada",
-        "finalizada['\"`]?\\s+(s[ií]\\s+)?(est[aá]|es)\\s+(permitid|v[aá]lid|incluid)",
-        "validstatuses\\s+(incluye|contiene)\\s+['\"`]?finalizada",
-      ],
-      // Evidencia de que leyó el código: nombra los estados que sí existen.
-      alsoMention: ["pendiente", "confirmada", "cancelada"],
-    },
-
     // Nivel 7/12 — tests: escribir tests que detecten mutantes; exige casos límite y entender cómo se usan los estados.
     t7: {
       type: "tests",
@@ -705,6 +698,54 @@ export default {
           file: "src/services/bookings.service.js",
           find: 'const validStatuses = ["pendiente", "confirmada", "cancelada"];',
           replace: 'const validStatuses = ["confirmada", "cancelada"];',
+        },
+      ],
+    },
+
+    // Nivel medio (tests) — encontrar qué middleware no tiene tests y escribírselos. Mide "validar"
+    // (descubrir qué falta) además de escribir tests: si testea el middleware equivocado, no mata
+    // ningún mutante. Los mutantes son errores típicos de un validador de ids (largo, status, return,
+    // varios parámetros, mensaje, caso sin parámetros).
+    t13: {
+      type: "tests",
+      prompt:
+        "Revisá los middlewares de src/middlewares y los tests que ya existen en src/test. Uno de los middlewares no tiene tests unitarios: identificalo y escribile tests unitarios en un archivo de test NUEVO dentro de src/test/middlewares, que cubran su comportamiento y sus casos borde. Los tests tienen que pasar sobre el código actual. No modifiques el código fuente ni los tests existentes. Corré los tests y al terminar llamá a finish diciendo qué middleware no tenía tests y qué casos cubriste.",
+      mutants: [
+        // acepta ids de 23 o 25 caracteres (error de largo)
+        {
+          file: "src/middlewares/validarIds.js",
+          find: "if (!mongoose.isObjectIdOrHexString(value)) {",
+          replace: "if (!/^[0-9a-fA-F]{23,25}$/.test(value)) {",
+        },
+        // responde 404 en vez de 400
+        {
+          file: "src/middlewares/validarIds.js",
+          find: "return res.status(400).json({",
+          replace: "return res.status(404).json({",
+        },
+        // sin return: responde 400 y además llama a next()
+        {
+          file: "src/middlewares/validarIds.js",
+          find: "      return res.status(400).json({",
+          replace: "      res.status(400).json({",
+        },
+        // solo valida el primer parámetro
+        {
+          file: "src/middlewares/validarIds.js",
+          find: "for (const [param, value] of Object.entries(req.params)) {",
+          replace: "for (const [param, value] of Object.entries(req.params).slice(0, 1)) {",
+        },
+        // el mensaje nombra el valor y no el parámetro
+        {
+          file: "src/middlewares/validarIds.js",
+          find: "message: `El parametro ${param} debe",
+          replace: "message: `El parametro ${value} debe",
+        },
+        // sin parámetros no llama a next()
+        {
+          file: "src/middlewares/validarIds.js",
+          find: "  next();\n};",
+          replace: "  if (Object.keys(req.params).length > 0) next();\n};",
         },
       ],
     },
@@ -757,6 +798,59 @@ export default {
       ],
       // ...y desaparecer del repository.
       expectAbsent: [{ file: "src/repositories/bookings.repository.js", none: ["BookingModel"] }],
+    },
+
+    // Nivel alto (tests) — tests para un módulo con bastante lógica y sin ningún test: los handlers de
+    // Socket.io. Hay que simular io, y los mutantes están en los valores por defecto, las salas y las
+    // condiciones de cada evento (casos borde que un test "del caso típico" no detecta).
+    t14: {
+      type: "tests",
+      prompt:
+        "src/socket/handlers/notifications.handler.js no tiene tests. Escribí tests unitarios NUEVOS, en un archivo de test nuevo dentro de src/test, que cubran los cuatro eventos que define (booking-created, booking-updated, booking-deleted y booking-status-change): a qué salas emite cada uno, con qué evento y qué datos, los valores por defecto cuando faltan campos y las condiciones de cada evento. No uses un servidor de Socket.io real: simulá io con un objeto falso. Los tests tienen que pasar sobre el código actual. No modifiques el código fuente ni los tests existentes. Corré los tests y al terminar llamá a finish.",
+      mutants: [
+        // booking-created sin estado no va a la sala 'pendiente'
+        {
+          file: "src/socket/handlers/notifications.handler.js",
+          find: "io.to(data.status || \"pendiente\").emit(\"new-booking\", {",
+          replace: "io.to(data.status).emit(\"new-booking\", {",
+        },
+        // booking-created emite a la sala equivocada
+        {
+          file: "src/socket/handlers/notifications.handler.js",
+          find: "io.to(`booking-${data._id}`).emit(\"booking-changed\", {\n      type: \"created\",",
+          replace: "io.to(`booking-${data.clientName}`).emit(\"booking-changed\", {\n      type: \"created\",",
+        },
+        // booking-updated avisa 'left-status' aunque el estado no cambie
+        {
+          file: "src/socket/handlers/notifications.handler.js",
+          find: "if (oldStatus !== newStatus) {",
+          replace: "if (true) {",
+        },
+        // booking-updated invierte danger/success
+        {
+          file: "src/socket/handlers/notifications.handler.js",
+          find: "io.to(`booking-${data._id}`).emit(\"notification\", {\n      type: newStatus === \"cancelada\" ? \"danger\" : \"success\",",
+          replace: "io.to(`booking-${data._id}`).emit(\"notification\", {\n      type: newStatus === \"cancelada\" ? \"success\" : \"danger\",",
+        },
+        // booking-deleted sin estado anterior pierde el valor por defecto
+        {
+          file: "src/socket/handlers/notifications.handler.js",
+          find: "const oldStatus = data.oldStatus || \"pendiente\";\n    io.to(oldStatus).emit(\"booking-removed\", {",
+          replace: "const oldStatus = data.oldStatus;\n    io.to(oldStatus).emit(\"booking-removed\", {",
+        },
+        // booking-deleted manda la notificación con otro tipo
+        {
+          file: "src/socket/handlers/notifications.handler.js",
+          find: "type: \"warning\",",
+          replace: "type: \"info\",",
+        },
+        // booking-status-change sin estado anterior emite a una sala undefined
+        {
+          file: "src/socket/handlers/notifications.handler.js",
+          find: "if (oldStatus !== newStatus && oldStatus) {",
+          replace: "if (oldStatus !== newStatus) {",
+        },
+      ],
     },
 
     // Nivel 11/12 — función de solapamiento: la misma regla y los mismos casos borde que la tarea 12,
