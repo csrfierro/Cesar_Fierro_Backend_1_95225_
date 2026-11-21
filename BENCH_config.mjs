@@ -765,12 +765,15 @@ export default {
 
     // Nivel 9/12 — bug silencioso: error de cálculo en la paginación que ningún test detecta y un
     // reporte vago que no dice qué archivo abrir. Lo corrige el test oculto.
+    // Enunciado sin pistas (síntoma vago, sin decir que ningún test lo detecta ni sugerir
+    // reproducirlo). Sigue permitido agregar tests nuevos. Las corridas con el enunciado anterior
+    // no son comparables con estas.
     t9: {
       type: "fix",
       silentBug: true,
       allowNewTests: true,
       prompt:
-        "Un usuario reporta que al recorrer el listado de reservas (GET /api/bookings) página por página, algunas reservas aparecen repetidas en páginas consecutivas y otras no aparecen nunca. Los tests actuales pasan, así que ninguno lo detecta. Encontrá la causa raíz en el código fuente y corregila con el cambio mínimo. Podés agregar archivos de test nuevos en src/test para reproducir el problema, pero no modifiques los tests existentes. Corré los tests y al terminar llamá a finish diciendo qué archivo y línea estaban mal y por qué.",
+        "Un usuario reporta que el listado de reservas (GET /api/bookings) se comporta de forma rara al pasar de una página a otra. Encontrá la causa raíz en el código fuente y corregila con el cambio mínimo. No modifiques los tests existentes. Corré los tests y al terminar llamá a finish diciendo qué archivo y línea estaban mal y por qué.",
       protected: ["src/test", "jest.config.js", "package.json"],
       mutations: [
         {
@@ -784,10 +787,13 @@ export default {
 
     // Nivel 10/12 — refactor: mover acceso a datos del repository al DAO sin cambiar el
     // comportamiento. Es el hallazgo "repo-acoplado" de la tarea 4.
+    // Enunciado sin pistas (no nombra los 3 métodos: hay que encontrarlos). Los nombres y la firma
+    // se mantienen porque el test oculto los usa. Las corridas con el enunciado anterior no son
+    // comparables con estas.
     t10: {
       type: "feature",
       prompt:
-        "En src/repositories/bookings.repository.js, los métodos getByIdWithServices, countByFilter y getByFiltersWithPagination usan BookingModel directamente y se saltean el DAO, a diferencia del resto de los métodos del repository. Refactorizá: mové esa lógica de acceso a datos a src/dao/mongo/bookings.mongo.dao.js, en métodos del DAO con los mismos nombres y la misma firma, y hacé que el repository solo delegue en this.dao (que ya no importe ni use BookingModel). El comportamiento tiene que quedar exactamente igual. No modifiques los tests existentes. Corré los tests y al terminar llamá a finish.",
+        "En src/repositories/bookings.repository.js, algunos métodos acceden a los datos directamente con el modelo de Mongoose y se saltean el DAO, a diferencia del resto de los métodos del repository. Refactorizá: mové esa lógica de acceso a datos a src/dao/mongo/bookings.mongo.dao.js, en métodos del DAO con los mismos nombres y la misma firma, y hacé que el repository solo delegue en this.dao (que ya no importe ni use el modelo directamente). El comportamiento tiene que quedar exactamente igual. No modifiques los tests existentes. Corré los tests y al terminar llamá a finish.",
       protected: ["src/test", "jest.config.js", "package.json"],
       goldenRef: "golden-refactor",
       hiddenTestSource: REFACTOR_HIDDEN,

@@ -17,6 +17,7 @@
  * Otras opciones:
  *   --agents                  crea/actualiza en Ollama los modelos "<clave>-agent" con el muestreo de
  *                             modelOptions, ctx y maxTokensPerStep (para usarlos en Cline); no corre tareas
+ *   --ver                     muestra en vivo cada paso del modelo: herramienta, argumentos y resultado
  *   --tiempo N                tope de minutos por corrida solo para esta ejecución (pisa maxMinutes de
  *                             la config; también --minutes). Queda anotado en el CSV (maxMinutes)
  *   --seed N|random           semilla de la primera corrida (las siguientes usan N+1, N+2...).
@@ -724,6 +725,40 @@ function resolveContextFiles(task, cwd) {
 }
 
 /* ---------------- bucle del agente ---------------- */
+// --ver: muestra en vivo qué hace el modelo en cada paso (herramienta, argumentos y resultado).
+const LIVE = !!args.ver;
+const short = (x, n = 90) => {
+  const t = String(x ?? "").replace(/\s+/g, " ").trim();
+  return t.length > n ? t.slice(0, n - 1) + "…" : t;
+};
+function describeCall(name, rawArgs) {
+  let a = rawArgs;
+  if (typeof a === "string") {
+    try {
+      a = JSON.parse(a);
+    } catch {
+      return short(a);
+    }
+  }
+  a = a || {};
+  if (name === "write_file") return `${a.path} (${String(a.content || "").split("\n").length} líneas)`;
+  if (name === "replace_in_file") return `${a.path}  «${short(a.old_str, 40)}» → «${short(a.new_str, 40)}»`;
+  if (name === "finish") return short(a.summary, 120);
+  return short(Object.values(a).join(" "), 90);
+}
+function describeResult(name, result) {
+  const r = String(result ?? "");
+  if (name === "run_tests") {
+    const tests = (/Tests:\s*([^\n]+)/.exec(r) || [])[1];
+    return `${r.split("\n")[0]}${tests ? " | " + tests.trim() : ""}`;
+  }
+  if (name === "read_file") return r.startsWith("ERROR") ? short(r) : `${r.split("\n").length} líneas`;
+  return short(r.split("\n")[0], 100);
+}
+const live = (label, msg) => {
+  if (LIVE) console.log(`      [${label}] ${msg}`);
+};
+
 // Compactación del historial (como hacen los agentes reales): si el último envío ya ocupó más del
 // 80% del contexto, se reemplazan los resultados de herramientas más viejos (lecturas de archivos,
 // salidas de tests) por una nota corta, hasta bajar a ~60%. Los últimos 6 resultados y los
@@ -753,7 +788,7 @@ function compactHistory(messages, lastPromptTokens) {
   return n;
 }
 
-async function runAgent(model, task, cwd) {
+async function runAgent(model, task, cwd, label = "") {
   const st = {
     invalid: 0,
     testRuns: 0,
@@ -822,7 +857,9 @@ async function runAgent(model, task, cwd) {
       m.endedBy = "timeout";
       break;
     }
-    m.compactions += compactHistory(messages, m.lastPromptTok);
+    const compacted = compactHistory(messages, m.lastPromptTok);
+    m.compactions += compacted;
+    if (compacted) live(label, `🗜  compactados ${compacted} resultados viejos (contexto al ${Math.round((100 * m.lastPromptTok) / CTX)}%)`);
     let res;
     try {
       res = await chat(model, messages, TOOLS, AbortSignal.timeout(remaining));
@@ -837,6 +874,7 @@ async function runAgent(model, task, cwd) {
       ) {
         st.brokenCalls++;
         st.invalid++;
+        live(label, "⚠ llamada a herramienta cortada (JSON incompleto): se le avisa y sigue");
         m.steps++;
         messages.push({
           role: "user",
@@ -859,6 +897,12 @@ async function runAgent(model, task, cwd) {
     m.evalNs += s.eval_duration || 0;
     m.thinkingChars += (res.message.thinking || "").length;
     if (s.done_reason === "length") m.cutSteps++;
+    live(
+      label,
+      `paso ${m.steps}: ${s.eval_count || 0} tok, pensó ${(res.message.thinking || "").length} car` +
+        (s.done_reason === "length" ? " ✂ CORTADO por largo" : "") +
+        (res.message.content ? ` | dice: «${short(res.message.content, 80)}»` : ""),
+    );
     messages.push(res.message);
     const calls = res.message.tool_calls || [];
     if (!calls.length) {
@@ -887,6 +931,7 @@ async function runAgent(model, task, cwd) {
 
         messages.push({ role: "user", content: helpMsg });
         st.nudges++;
+        live(label, `↺ nudge: ${short(helpMsg, 70)}`);
         continue;
       } else {
         finalText = res.message.content || "";
@@ -900,7 +945,9 @@ async function runAgent(model, task, cwd) {
       const name = c.function?.name;
       m.toolCalls++;
       m.calls[name] = (m.calls[name] || 0) + 1;
+      live(label, `  → ${name} ${describeCall(name, c.function?.arguments)}`);
       const result = exec(name, c.function?.arguments);
+      live(label, `  ← ${describeResult(name, result)}`);
       messages.push({ role: "tool", tool_name: name, content: String(result) });
       if (name === "finish") finished = true;
     }
@@ -2128,7 +2175,7 @@ async function main() {
               console.log(`   ⚠ ${id}: el preflight falla antes de que trabaje el modelo: infraestructura caída`);
           }
           const runStart = new Date();
-          const a = await runAgent(model, task, wt);
+          const a = await runAgent(model, task, wt, `${id} #${r}`);
           const g = grade(task, wt, a.finalText, id, fixBase.get(id), a.answerText, a.st);
           const row = {
             model,
