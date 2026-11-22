@@ -139,7 +139,13 @@ const SYSTEM =
   "ubicado en el directorio actual. Usá las herramientas para explorar y modificar el proyecto; " +
   "no adivines el contenido de los archivos. Hacé cambios mínimos y respetá las convenciones del " +
   "código existente. No modifiques tests existentes salvo que la tarea lo pida. Cuando termines, " +
-  "llamá a la herramienta finish con un resumen breve.";
+  "llamá a la herramienta finish con un resumen breve.\n\n" +
+  "Reglas del proyecto (obligatorias):\n" +
+  "- Usá siempre rutas relativas a la raíz del proyecto (por ejemplo src/test/x.test.js), nunca rutas absolutas.\n" +
+  "- Los tests van dentro de src/test, en la subcarpeta que corresponda.\n" +
+  "- Después de crear o editar archivos, corré los tests para verificar antes de terminar.\n" +
+  "- Si agregás una función o un endpoint nuevo, verificá que esté importado donde se usa.\n" +
+  "- Si creás archivos temporales para depurar (scripts, tests de prueba), borralos antes de terminar.";
 
 /* ---------------- utilidades de proceso ---------------- */
 const q = (s) => (WIN && /[\s&|<>^()]/.test(s) ? `"${s}"` : s);
@@ -561,9 +567,42 @@ function makeExecutor(cwd, st) {
     }
     if (WRITES.has(name)) st.writeCalls++;
     if (READS.has(name) && !st.wrote) st.readsBeforeWrite++;
-    if (WRITES.has(name) && result === "OK") {
+    st.seq++;
+    if (st.greenSeq) st.callsAfterGreen++;
+    {
+      let a = rawArgs;
+      if (typeof a === "string") {
+        try {
+          a = JSON.parse(a);
+        } catch {
+          a = {};
+        }
+      }
+      const pth = String((a && (a.path || a.dir)) || "");
+      if (/^([A-Za-z]:[\\/]|\/)/.test(pth)) st.absPathCalls++;
+      // ¿Corrió la suite completa? (sin filtro, o con todo src/test). Un archivo suelto en verde
+      // no quiere decir que la tarea esté terminada.
+      st.lastTestWasFull = name === "run_tests" && /^\s*(src\/test\/?)?\s*$/.test(String((a && a.args) || ""));
+    }
+    // Una escritura exitosa puede traer un aviso: "OK (aviso: …)" también cuenta.
+    if (WRITES.has(name) && result.startsWith("OK")) {
       st.wrote = true;
+      st.lastWriteSeq = st.seq;
       st.seen.clear(); // el proyecto cambió: volver a leer es legítimo
+    }
+    if (name === "run_tests") {
+      st.lastTestSeq = st.seq;
+      if (result.startsWith("exit code 0")) {
+        st.failStreak = 0;
+        st.lastFailSig = "";
+        if (st.wrote && !st.greenSeq && st.lastTestWasFull) st.greenSeq = st.seq;
+      } else {
+        // Firma del fallo: el primer test que falla y su primera línea de error.
+        const sig = (result.match(/●[^\n]*\n(?:\s*\n)*\s*[^\n]+/) || [result.slice(0, 200)])[0].replace(/\s+/g, " ");
+        st.failStreak = sig === st.lastFailSig ? st.failStreak + 1 : 1;
+        st.lastFailSig = sig;
+        st.maxFailStreak = Math.max(st.maxFailStreak, st.failStreak);
+      }
     }
     return result;
   };
@@ -816,6 +855,15 @@ async function runAgent(model, task, cwd, label = "") {
     lookups: [], // lecturas y búsquedas hechas: { name, args }
     writeCalls: 0, // intentos de escritura (aunque fallen o se reviertan después)
     brokenCalls: 0, // llamadas con JSON cortado que Ollama rechazó (se le avisa y sigue)
+    seq: 0, // número de llamada a herramienta
+    lastWriteSeq: 0, // última escritura exitosa
+    lastTestSeq: 0, // última corrida de tests
+    greenSeq: 0, // primera corrida de tests en verde DESPUÉS de haber escrito algo
+    callsAfterGreen: 0, // llamadas que hizo después de esa corrida en verde
+    lastFailSig: "", // firma del último fallo de tests
+    failStreak: 0, // corridas seguidas con el MISMO fallo
+    maxFailStreak: 0,
+    absPathCalls: 0, // llamadas con rutas absolutas
   };
   const exec = makeExecutor(cwd, st);
   let promptText = task.prompt;
@@ -854,7 +902,9 @@ async function runAgent(model, task, cwd, label = "") {
     error: "",
   };
   const t0 = Date.now();
-  const deadline = t0 + MAX_MIN * 60000;
+  // --tiempo manda; si no, la tarea puede fijar su propio tope (maxMinutes); si no, el general.
+  const runMin = TIME_ARG !== undefined ? MAX_MIN : Number(task.maxMinutes || MAX_MIN);
+  const deadline = t0 + runMin * 60000;
   let finalText = ""; // todo lo que escribió el modelo en la corrida
   let answerText = ""; // solo su respuesta final: el turno que cierra la corrida
   for (;;) {
@@ -1258,6 +1308,40 @@ function runPreflight(task, cwd, id) {
 // base (solo fix): resultado de npm test con las mutaciones aplicadas, antes del modelo.
 // answerText: solo la respuesta final (ver runAgent). trap y diagnose se corrigen sobre ella,
 // para que un "no encontré..." dicho a mitad de camino no cuente si al final concluye otra cosa.
+// Archivo de depuración o suelto: nombre con debug/tmp/scratch/inspect/probe/repro, o creado fuera
+// de src/ (en las tareas de tests, solo se miran los de src/test: los de afuera ya los penaliza
+// srcTouched).
+const STRAY_NAME = /(^|[._-])(debug|tmp|temp|scratch|inspect|probe|repro)([._-]|$)/i;
+function strayFilesOf(task, ch) {
+  return ch
+    .filter((c) => c.status === "A")
+    .map((c) => c.file)
+    .filter((f) => {
+      const base = path.posix.basename(f);
+      if (task.type === "tests") return f.startsWith("src/test/") && STRAY_NAME.test(base);
+      return STRAY_NAME.test(base) || !f.startsWith("src/");
+    });
+}
+// Reglas del mensaje de sistema que se pueden comprobar: archivos temporales sin borrar, editar y
+// no volver a correr los tests, rutas absolutas. Cada una resta 5 (los archivos sueltos, 5 por
+// archivo hasta 10). Además se miden, sin restar: el mismo fallo de tests repetido sin adaptarse y
+// seguir trabajando después de tener los tests en verde.
+function applyRules(task, cwd, g, st) {
+  if (!st) return g;
+  const stray = strayFilesOf(task, changesOf(cwd));
+  const unverified = st.lastWriteSeq > st.lastTestSeq;
+  const pen = Math.min(10, 5 * stray.length) + 5 * unverified + 5 * (st.absPathCalls > 0);
+  Object.assign(g.fields, {
+    strayFiles: stray.join(" "),
+    unverifiedEdit: unverified,
+    absPathCalls: st.absPathCalls,
+    rulePenalty: pen,
+    sameFailureStreak: st.maxFailStreak,
+    callsAfterGreen: st.greenSeq ? st.callsAfterGreen : "",
+  });
+  if (g.score > 0) g.score = Math.max(0, g.score - pen);
+  return g;
+}
 function grade(task, cwd, finalText, id, base = null, answerText = finalText, st = null) {
   const ch = changesOf(cwd);
   const patch = git(cwd, "diff", "--cached", "HEAD").out;
@@ -2224,13 +2308,18 @@ async function main() {
           }
           const runStart = new Date();
           const a = await runAgent(model, task, wt, `${id} #${r}`);
-          const g = grade(
+          const g = applyRules(
             task,
             wt,
-            a.finalText,
-            id,
-            task.type === "fix" ? fixBase.get(id) : hiddenBase.get(id),
-            a.answerText,
+            grade(
+              task,
+              wt,
+              a.finalText,
+              id,
+              task.type === "fix" ? fixBase.get(id) : hiddenBase.get(id),
+              a.answerText,
+              a.st,
+            ),
             a.st,
           );
           const row = {
@@ -2238,7 +2327,7 @@ async function main() {
             task: id,
             run: r,
             startedAt: clock(runStart),
-            maxMinutes: MAX_MIN,
+            maxMinutes: TIME_ARG !== undefined ? MAX_MIN : Number(task.maxMinutes || MAX_MIN),
             endedBy: a.m.endedBy,
             error: a.m.error,
             seconds: Math.round(a.seconds),
