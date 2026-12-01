@@ -519,7 +519,7 @@ export default {
   // Los "-agent" (ornith-agent, qwen-agent, ...) son copias de los mismos modelos con otro muestreo
   // para Cline: el benchmark ya aplica el suyo, así que correrlos duplicaría las corridas.
   excludeModels: ["-agent"],
-  ctx: 32768,
+  ctx: 65536,
   temperature: 0.2,
   // Muestreo recomendado por la ficha de cada modelo; pisa "temperature" para los que coinciden
   // (alcanza con una parte del nombre). Los modelos de razonamiento con temperatura baja suelen
