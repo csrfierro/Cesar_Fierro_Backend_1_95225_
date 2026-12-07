@@ -2,8 +2,32 @@
 
 API REST con **Node.js (ESM)**, **Express** y **MongoDB Atlas** (via **Mongoose**) para gestionar los **servicios** disponibles de un sistema de turnos y las **reservas** (`bookings`) que hacen los clientes. El proyecto sigue una arquitectura en capas: router → controller → service → repository → DAO/Mongoose model.
 
+## Tecnologías
+
+- **Node.js** con **ESM** (módulos nativos de ES).
+- **Express 5** para el servidor HTTP y el routing.
+- **Mongoose 9** + **MongoDB Atlas** para la persistencia (modelos DAO).
+- **Zod** para validación de datos (query, body).
+- **Socket.io** para comunicación en tiempo real (eventos `service-*` y `booking-*`).
+- **express-handlebars** para renderizar vistas HTML (`views/*.handlebars`).
+- **dotenv** para cargar las variables de entorno desde `.env`.
+- **nodemon** como herramienta de desarrollo.
+
+## Funcionalidades
+
+- CRUD completo de **servicios** (`GET`, `POST`, `PUT`, `DELETE`) en `/api/services`, con filtros por `category` y `available`, y paginación ordenada.
+- CRUD de **reservas** en `/api/bookings`, con filtros por `status` y paginación.
+- **Añadir/eliminar servicio** a una reserva y **actualizar la cantidad** (`quantity`) mediante `PUT /api/bookings/:bid/services`.
+- **Liberar/clear** una reserva.
+- **Detalle de reserva** con servicios `populated` (`.populate('services.service')`) vía `GET /api/bookings/:bid/detail`.
+- Validación robusta con **Zod** y respuestas de error estructuradas (`ValidationError` → 400, `NotFoundError` → 404).
+- **Vistas HTML** con Handlebars (listado y detalle de servicios y reservas).
+- **Notificaciones en tiempo real** con Socket.io al crear, actualizar o eliminar servicios y reservas.
+
 ## Tabla de contenido
 
+- [Tecnologías](#tecnologías)
+- [Funcionalidades](#funcionalidades)
 - [Instalación](#instalación)
 - [Variables de entorno](#variables-de-entorno)
 - [Ejecución](#ejecución)
@@ -89,6 +113,15 @@ npm run dev      # Desarrollo (nodemon)
 | `category` | `string` | —           | Filtrar por categoría         |
 | `available`| `bool`   | —           | Filtrar por disponibilidad    |
 
+Filtros de paginación y ordenamiento (aplican a `/api/services` y `/api/bookings`):
+
+| Param    | Tipo     | Default     | Descripción                                                   |
+| -------- | -------- | ----------- | ------------------------------------------------------------- |
+| `page`   | `int`    | `1`         | Número de página                                              |
+| `limit`  | `int`    | `10`        | Elementos por página (max 100)                                |
+| `sortBy` | `string` | `createdAt` | Campo: name, price, duration, category, createdAt            |
+| `order`  | `string` | `asc`       | `asc` o `desc`                                                |
+
 ## Validaciones con Zod
 
 | Schema                  | Uso                        | Campos validados                                       |
@@ -147,44 +180,51 @@ El controller traduce el error a JSON con `responderError(error)`.
 
 ```
 src/
-  app.js                         → arma la app Express (middlewares, rutas, socket.io)
-  server.js                      → levanta el servidor
-  routes/
-    services.router.js           → /api/services (CRUD + validaciones Zod query/body)
-    bookings.router.js           → /api/bookings (CRUD + filtros + paginación + validaciones)
-  controllers/
-    services.controller.js       → req/res, llama al service, emite socket events
-    bookings.controller.js       → igual para reservas
-  services/
-    services.service.js          → reglas de negocio de services (filtros, paginación)
-    bookings.service.js          → reglas de booking (cantidad, populate)
-  repositories/
-    services.repository.js       → interfaz acceso datos servicios (MongoDAO)
-    bookings.repository.js       → interfaz acceso datos reservas (.populate())
-  dao/
-    models/                      → modelos Mongoose (service.model.js, booking.model.js)
-  middlewares/
-    validateRequest.js           → middleware validación Zod genérico
-    validarIds.js                → valida :bid y :sid numéricos
-  validators/
-    service.validator.js         → schemas: createSchema, updateSchema, querySchema
-    booking.validator.js         → schemas: createSchema, serviceToBookingSchema, querySchema
-  utils/
-    errors.js                    → ValidationError, NotFoundError
-    responderError.js            → traduce errores a HTTP JSON
-  socket/
-    index.js                     → inicializa y expone Socket.io (getIO)
+  app.js                         -> arma la app Express (middlewares, rutas, socket.io)
+  server.js                      -> levanta el servidor
   config/
-    env.config.js                → carga y valida .env vars
+    env.config.js                -> carga y valida .env vars
+    database.config.js           -> conecta con MongoDB Atlas
+  controllers/
+    services.controller.js       -> req-res, llama al service, emite socket events
+    bookings.controller.js       -> igual para reservas
+  routes/
+    services.router.js           -> /api/services (CRUD + validaciones Zod query/body)
+    bookings.router.js           -> /api/bookings (CRUD + filtros + paginación + validaciones)
+    views.router.js              -> vistas HTML (listado y detalle de servicios y reservas)
+  services/
+    services.service.js          -> reglas de negocio de services (filtros, paginación)
+    bookings.service.js          -> reglas de booking (cantidad, populate)
+  repositories/
+    services.repository.js       -> interfaz acceso datos servicios (MongoDAO)
+    bookings.repository.js       -> interfaz acceso datos reservas (.populate())
+  dao/
+    models/                      -> modelos Mongoose (service.model.js, booking.model.js, message.model.js)
+    mongo/                       -> DAOs Mongo (services.mongo.dao.js, bookings.mongo.dao.js)
+  middlewares/
+    validateRequest.js           -> middleware validación Zod genérico
+    validarIds.js                -> valida :bid y :sid numéricos
+  validators/
+    service.validator.js         -> schemas: createSchema, updateSchema, querySchema
+    booking.validator.js         -> schemas: createSchema, serviceToBookingSchema, querySchema
+  utils/
+    errors.js                    -> ValidationError, NotFoundError
+    responderError.js            -> traduce errores a HTTP JSON
+  socket/
+    index.js                     -> inicializa y expone Socket.io (getIO)
+    handlers/notifications.handler.js -> eventos service-* y booking-*
   views/
-    booking-detail.handlebars    → vista de detalle de reserva con servicios populated
-views/
-  layout.hbs                     → template base Handlebars
-config/
-  env.config.js                  → carga y valida las variables de entorno
+    layouts/main.handlebars      -> template base Handlebars (layout)
+    services.handlebars          -> listado de servicios
+    service-detail.handlebars    -> detalle de servicio
+    bookings.handlebars          -> listado de reservas
+    booking-detail.handlebars    -> detalle de reserva con servicios populated
+public/
+  css/styles.css                 -> estilos de las vistas
+  js/socket-client.js            -> cliente Socket.io en el navegador
 package.json
-.env.example                     → documentación de variables requeridas
-.gitignore                       ← excluye node_modules/, .env, *.log
+.env.example                     -> documentación de variables requeridas
+.gitignore                       -> excluye node_modules/, .env, *.log
 README.md
 ```
 
@@ -192,10 +232,6 @@ README.md
 
 - **Los datos se persisten en MongoDB Atlas** (no en archivos locales). La variable `MONGO_URI` en `.env` contiene la cadena de conexión.
 - **No subir `.env` al repositorio**: las credenciales de MongoDB son sensibles y están en `.gitignore`.
-| `page`     | `int`    | `1`         | Número de página              |
-| `limit`    | `int`    | `10`        | Elementos por página (max 100)|
-| `sortBy`   | `string` | `createdAt` | Campo: name, price, duration, category, createdAt |
-| `order`    | `string` | `asc`       | asc o desc                    |
 
 #### Respuesta paginada GET `/api/services`
 ```json
