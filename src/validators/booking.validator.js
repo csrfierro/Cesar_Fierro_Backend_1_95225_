@@ -43,7 +43,7 @@ export const serviceToBookingSchema = z.object({
 export const validateBookingCreate = (data) => {
   const result = bookingCreateSchema.safeParse(data);
   if (!result.success) {
-    const messages = result.error.errors.map(
+    const messages = result.error.issues.map(
       (e) => `${e.path.join(".")}: ${e.message}`
     );
     throw new Error(`Datos invalidos: ${messages.join(", ")}`);
@@ -57,10 +57,35 @@ export const validateBookingCreate = (data) => {
 export const validateServiceToBooking = (data) => {
   const result = serviceToBookingSchema.safeParse(data);
   if (!result.success) {
-    const messages = result.error.errors.map(
+    const messages = result.error.issues.map(
       (e) => `${e.path.join(".")}: ${e.message}`
     );
     throw new Error(`Datos invalidos: ${messages.join(", ")}`);
   }
   return result.data;
 };
+
+/**
+ * Schema para consultar reservas (query params).
+ */
+export const bookingQuerySchema = z.object({
+  status: z.string().trim().optional(),
+  page: z.coerce.number().int().positive("page debe ser mayor a 0").default(1),
+  limit: z.coerce.number().int().positive("limit debe ser mayor a 0").max(100).default(10),
+  sortBy: z.enum(["status", "date", "time", "createdAt"]).default("createdAt"),
+});
+
+/**
+ * Validar datos de consulta de reservas y devolver el objeto limpio o lanzar ValidationError.
+ */
+export const validateBookingQuery = (data) => {
+  const result = bookingQuerySchema.safeParse(data);
+  if (!result.success) {
+    const messages = result.error.issues.map(
+      (e) => `${e.path.join(".")}: ${e.message}`
+    );
+    throw new Error(`Datos invalidos: ${messages.join(", ")}`);
+  }
+  return result.data;
+};
+

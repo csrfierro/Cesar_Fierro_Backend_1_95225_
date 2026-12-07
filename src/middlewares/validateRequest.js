@@ -13,18 +13,24 @@ export const validateRequest = (schema, source = "body") => {
     const result = schema.safeParse(data);
 
     if (!result.success) {
-      const messages = result.error.errors.map(
+      const messages = result.error.issues.map(
         (e) => `${e.path.join(".")}: ${e.message}`
       );
       return res.status(400).json({
         status: "error",
         message: `Validacion fallida en ${source}: ${messages.join(", ")}`,
-        errors: result.error.errors,
+        errors: result.error.issues,
       });
     }
 
     // Si pasaron la validacion, asignar datos limpios (Zod coerce tipos automaticamente)
-    req[source] = result.data;
+    if (source === "query") {
+      req.validatedQuery = result.data;
+    } else if (source === "body") {
+      req.body = result.data;
+    } else {
+      req[source] = result.data;
+    }
     next();
   };
 };

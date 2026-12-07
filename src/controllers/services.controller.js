@@ -21,7 +21,7 @@ const emitServiceEvent = (event, data) => {
 // GET /api/services -> todos los servicios (filtros opcionales ?category=, ?available=, ?page=, ?limit=, ?sortBy=, ?order=)
 export const getServices = async (req, res) => {
   try {
-    const filters = req.query; // Zod ya validó params en el router si se aplica middleware.
+    const filters = req.validatedQuery; // Zod ya validó params en el router si se aplica middleware.
     // Desestructuramos los filtros y pasamos todo al service.
     const { page, limit, sortBy, order, category, available } = filters;
     const result = await servicesService.getServices({ category, available, page, limit, sortBy, order });

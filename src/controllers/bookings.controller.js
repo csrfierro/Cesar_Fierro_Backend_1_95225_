@@ -6,7 +6,7 @@ const bookingsService = new BookingsService();
 // GET /api/bookings -> todas las reservas (filtro opcional ?status=)
 export const getBookings = async (req, res) => {
   try {
-    const { page, limit, sortBy, order, status } = req.query;
+    const { page, limit, sortBy, order, status } = req.validatedQuery;
     const bookings = await bookingsService.getBookings({ status, page, limit, sortBy, order });
     res.status(200).json({ status: "correcto", payload: bookings.data, meta: bookings.meta });
   } catch (error) {
