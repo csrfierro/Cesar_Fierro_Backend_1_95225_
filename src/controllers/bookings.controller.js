@@ -1,5 +1,6 @@
 import BookingsService from "../services/bookings.service.js";
 import { responderError } from "../utils/responderError.js";
+import { ValidationError } from "../utils/errors.js";
 
 const bookingsService = new BookingsService();
 
@@ -50,7 +51,7 @@ export const updateStatus = async (req, res) => {
     const { bid: bookingId } = req.params;
     const { status } = req.body;
     if (!status) {
-      throw new Error("Se requiere el campo 'status' en el body");
+      throw new ValidationError("Se requiere el campo 'status' en el body");
     }
     const updatedBooking = await bookingsService.updateStatus(bookingId, status);
     res.status(200).json({ status: "correcto", payload: updatedBooking });
