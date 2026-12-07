@@ -46,7 +46,7 @@ export const validateBookingCreate = (data) => {
     const messages = result.error.issues.map(
       (e) => `${e.path.join(".")}: ${e.message}`
     );
-    throw new Error(`Datos invalidos: ${messages.join(", ")}`);
+    throw new ValidationError(`Datos invalidos: ${messages.join(", ")}`);
   }
   return result.data;
 };
@@ -60,7 +60,7 @@ export const validateServiceToBooking = (data) => {
     const messages = result.error.issues.map(
       (e) => `${e.path.join(".")}: ${e.message}`
     );
-    throw new Error(`Datos invalidos: ${messages.join(", ")}`);
+    throw new ValidationError(`Datos invalidos: ${messages.join(", ")}`);
   }
   return result.data;
 };
@@ -84,7 +84,7 @@ export const validateBookingQuery = (data) => {
     const messages = result.error.issues.map(
       (e) => `${e.path.join(".")}: ${e.message}`
     );
-    throw new Error(`Datos invalidos: ${messages.join(", ")}`);
+    throw new ValidationError(`Datos invalidos: ${messages.join(", ")}`);
   }
   return result.data;
 };

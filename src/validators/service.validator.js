@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ValidationError } from "../utils/errors.js";
 
 /**
  * Schema para CREAR un servicio.
@@ -68,7 +69,7 @@ export const validateServiceCreate = (data) => {
     const messages = result.error.issues.map(
       (e) => `${e.path.join(".")}: ${e.message}`
     );
-    throw new Error(`Datos invalidos: ${messages.join(", ")}`);
+    throw new ValidationError(`Datos invalidos: ${messages.join(", ")}`);
   }
   return result.data;
 };
@@ -82,7 +83,7 @@ export const validateServiceUpdate = (data) => {
     const messages = result.error.issues.map(
       (e) => `${e.path.join(".")}: ${e.message}`
     );
-    throw new Error(`Datos invalidos: ${messages.join(", ")}`);
+    throw new ValidationError(`Datos invalidos: ${messages.join(", ")}`);
   }
   return result.data;
 };
@@ -108,7 +109,7 @@ export const validateServiceQuery = (data) => {
     const messages = result.error.errors.map(
       (e) => `${e.path.join(".")}: ${e.message}`
     );
-    throw new Error(`Datos invalidos: ${messages.join(", ")}`);
+    throw new ValidationError(`Datos invalidos: ${messages.join(", ")}`);
   }
   return result.data;
 };
